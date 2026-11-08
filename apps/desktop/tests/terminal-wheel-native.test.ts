@@ -17,7 +17,7 @@ interface Result {
 	cellHeight: number;
 	movement: number;
 	text: string[];
-	events: Array<{ trusted: boolean; mode: number }>;
+	events: Array<{ trusted: boolean; mode: number; dy: number; legacy: number }>;
 	buffer: string;
 	mouse: string;
 }
@@ -85,13 +85,32 @@ test("native Chromium wheel events scroll terminal history and application views
 			]);
 			if (code !== 0) throw Error(`${stdout}\n${stderr}`);
 			const results = JSON.parse(stdout.trim().split("\n").at(-1) ?? "[]") as Result[];
-			expect(results).toHaveLength(69);
-			for (const result of results.filter((r) => r.mode === "sgr" && Math.abs(r.deltaY) < 50))
-				console.log("low-delta evidence", JSON.stringify(result));
+			expect(results).toHaveLength(77);
+			console.log(
+				"native wheel report counts",
+				JSON.stringify(
+					results
+						.filter((r) => r.mode === "sgr")
+						.map((r) => ({
+							adapter: r.adapter,
+							precise: !!r.precise,
+							delta: r.deltaY,
+							horizontal: r.deltaX,
+							count: r.count,
+							reports: r.text.length,
+						}))
+				)
+			);
 			for (const result of results) {
 				expect(result.events).toHaveLength(result.count);
 				expect(result.events.every((event) => event.trusted && event.mode === 0)).toBe(true);
+				if (result.precise)
+					expect(result.events.every((event) => Math.abs(event.legacy + 3 * event.dy) <= 1)).toBe(
+						true
+					);
 				if (!result.adapter) continue;
+				if (result.mode === "sgr" || result.mode === "sgr-pixels")
+					expect(result.text.length).toBeLessThanOrEqual(result.count);
 				if (result.mode === "legacy-return") {
 					expect(result.buffer).toBe("alternate");
 					expect(result.mouse).toBe("any");
@@ -121,8 +140,9 @@ test("native Chromium wheel events scroll terminal history and application views
 							r.deltaX === 0 &&
 							!r.precise
 					)?.text[0];
-					expect(encoded?.startsWith("\x1b")).toBe(true);
-					expect(encoded?.slice(1)).toMatch(/^\[<64;\d+;\d+M$/);
+					if (!encoded) throw Error("Missing nonzero native SGR reference");
+					expect(encoded.startsWith("\x1b")).toBe(true);
+					expect(encoded.slice(1)).toMatch(/^\[<64;\d+;\d+M$/);
 					for (const report of result.text) expect(report).toBe(encoded);
 					continue;
 				}

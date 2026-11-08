@@ -106,6 +106,7 @@ describe("terminal LINE/PAGE wheel ownership", () => {
 			expect(event).toEqual(before);
 		};
 		for (const dy of [-0.1, -1, -4, -40, 1, 4, 40]) check(dy, -dy * 3);
+		for (const dy of [-39.9, -40.1, 39.9, 40.1]) check(dy, Math.round(-dy * 3));
 		for (const dy of [-1, -4]) {
 			check(dy);
 			check(dy, 0);

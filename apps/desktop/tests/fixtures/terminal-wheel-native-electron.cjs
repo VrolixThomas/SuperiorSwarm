@@ -66,7 +66,7 @@ app.whenReady().then(async () => {
 		// above is non-precise and supplies 120-unit legacy wheel ticks.
 		for (const mode of ["normal", "sgr"]) {
 			for (const adapter of [false, true]) {
-				for (const deltaY of [-1, -4, -40, -120, -1200]) {
+				for (const deltaY of [-1, -4, -39.9, -40, -40.1, -120, -1200]) {
 					const { x, y, cellHeight } = await window.webContents.executeJavaScript(
 						`window.nativeWheel.setup(${adapter}, ${JSON.stringify(mode)}, 1)`
 					);
