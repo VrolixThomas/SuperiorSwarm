@@ -5,6 +5,7 @@ function fixture() {
 	const normal = { type: "normal" as const, baseY: 100, viewportY: 50 };
 	const alternate = { type: "alternate" as const, baseY: 0, viewportY: 0 };
 	const calls: number[] = [];
+	const applicationWheels: WheelEvent[] = [];
 	const input: Array<[string, boolean | undefined]> = [];
 	const term = {
 		rows: 24,
@@ -23,7 +24,12 @@ function fixture() {
 		},
 	};
 	let visible = true;
-	const handler = createTerminalWheelHandler(term, () => visible, true);
+	const handler = createTerminalWheelHandler(
+		term,
+		() => visible,
+		true,
+		(event) => applicationWheels.push(event)
+	);
 	const event = (deltaY: number, deltaMode = 1, extra: Partial<WheelEvent> = {}) => {
 		const e = {
 			deltaY,
@@ -57,6 +63,7 @@ function fixture() {
 		normal,
 		alternate,
 		calls,
+		applicationWheels,
 		input,
 		handler,
 		wheel,
@@ -68,6 +75,67 @@ function fixture() {
 }
 
 describe("terminal LINE/PAGE wheel ownership", () => {
+	test("low-delta discrete application wheels reach xterm once per event, including reversals", () => {
+		const f = fixture();
+		f.term.buffer.active = f.alternate;
+		f.term.modes.mouseTrackingMode = "any";
+		for (const dy of [-1, -4, 1, 4]) {
+			for (let i = 0; i < 10; i++) {
+				const event = Object.assign(f.event(dy, 0), {
+					wheelDeltaY: -Math.sign(dy) * 120,
+					wheelDeltaX: 0,
+				});
+				f.handler.handle(event);
+				expect(event.defaultPrevented && event.stopped).toBe(true);
+				expect(f.applicationWheels.at(-1)).toBe(event);
+			}
+		}
+		expect(f.applicationWheels).toHaveLength(40);
+		expect(f.calls).toEqual([]);
+		expect(f.input).toEqual([]);
+	});
+
+	test("precise, larger, ambiguous and unowned wheel input is never promoted", () => {
+		const f = fixture();
+		f.term.buffer.active = f.alternate;
+		f.term.modes.mouseTrackingMode = "any";
+		const check = (dy: number, legacyY?: number, extra: Partial<WheelEvent> = {}) => {
+			const event = Object.assign(f.event(dy, 0, extra), { wheelDeltaY: legacyY, wheelDeltaX: 0 });
+			const before = { ...event };
+			f.handler.handle(event);
+			expect(event).toEqual(before);
+		};
+		for (const dy of [-0.1, -1, -4, -40, 1, 4, 40]) check(dy, -dy * 3);
+		for (const dy of [-1, -4]) {
+			check(dy);
+			check(dy, 0);
+			check(dy, -120); // inconsistent sign
+			check(dy, 60); // no discrete tick signal
+		}
+		for (const dy of [-50, -120, -1200, -10000]) check(dy, 120);
+		for (const extra of [
+			{ deltaX: 1 },
+			{ deltaZ: 1 },
+			{ shiftKey: true },
+			{ metaKey: true },
+			{ cancelable: false },
+			{ defaultPrevented: true },
+		])
+			check(-1, 120, extra);
+		f.term.options.macOptionClickForcesSelection = true;
+		check(-1, 120, { altKey: true });
+		f.term.modes.mouseTrackingMode = "none";
+		check(-1, 120);
+		f.term.modes.mouseTrackingMode = "x10";
+		check(-1, 120);
+		f.term.modes.mouseTrackingMode = "any";
+		f.term.buffer.active = f.normal;
+		check(-1, 120);
+		f.term.buffer.active = f.alternate;
+		f.hide();
+		check(-1, 120);
+		expect(f.applicationWheels).toEqual([]);
+	});
 	test("standard line and page units are applied once", () => {
 		const f = fixture();
 		f.wheel(-1);

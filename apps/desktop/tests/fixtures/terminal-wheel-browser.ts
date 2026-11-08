@@ -46,7 +46,8 @@ async function run() {
 		dy: number,
 		unit: number,
 		target: Element = screen,
-		extra: WheelEventInit = {}
+		extra: WheelEventInit = {},
+		legacyY?: number
 	) => {
 		const rect = screen.getBoundingClientRect();
 		const event = new WheelEvent("wheel", {
@@ -62,8 +63,8 @@ async function run() {
 		// so xterm exercises the standard deltaY path instead of a no-op.
 		Object.defineProperties(event, {
 			wheelDelta: { value: undefined },
-			wheelDeltaX: { value: undefined },
-			wheelDeltaY: { value: undefined },
+			wheelDeltaX: { value: legacyY === undefined ? undefined : 0 },
+			wheelDeltaY: { value: legacyY },
 		});
 		target.dispatchEvent(event);
 		return event;
@@ -348,6 +349,58 @@ async function run() {
 		wheel(-3, 1);
 		assert(binary.length === 1 && text.length === 0, "RIS clears the SGR encoding observer");
 		results.push("SGR acceleration, replay suppression and encoding resets");
+
+		// Discrete wheel ticks can have tiny CSS-pixel deltas. Use real xterm
+		// LINE reports as the encoding oracle, never zero-vs-zero equivalence.
+		for (const encoding of [1006, 1016]) {
+			await write(`\x1b[?1049h\x1b[?1003h\x1b[?${encoding}h`);
+			for (const extra of [{}, { altKey: true }, { ctrlKey: true }]) {
+				for (const dy of [-1, -4, 1, 4]) {
+					text.length = 0;
+					wheel(Math.sign(dy), 1, screen, extra);
+					const expected = text.join("");
+					assert(/^\x1b\[<\d+;\d+;\d+M$/.test(expected), "nonzero SGR encoding oracle");
+					text.length = 0;
+					for (let i = 0; i < 10; i++) wheel(dy, 0, screen, extra, -Math.sign(dy) * 120);
+					assert(
+						text.join("") === expected.repeat(10),
+						`discrete ${dy}x10 preserves bytes/modifiers`
+					);
+				}
+			}
+		}
+		text.length = 0;
+		wheel(-1, 0, screen, { shiftKey: true }, 120);
+		assert(text.length === 0, "Shift keeps xterm's native suppression");
+		replay = true;
+		wheel(-1, 0, screen, {}, 120);
+		assert(text.length === 0, "low-delta reports use the replay-gated input path");
+		replay = false;
+		// No queued reports or residue may cross mode changes, reset or disposal.
+		for (const transition of [
+			"\x1b[?1003l\x1b[?1003h",
+			"\x1b[?1049l\x1b[?1049h",
+			"\x1bc\x1b[?1049h\x1b[?1003h\x1b[?1006h",
+		]) {
+			wheel(-1, 0, screen, {}, 120);
+			await write(transition);
+			text.length = 0;
+			await tick();
+			assert(text.length === 0, "no deferred wheel input after mode transition");
+			wheel(1, 0, screen, {}, -120);
+			assert(text.length === 1 && text[0]?.startsWith("\x1b[<65;"), "reversal has no old residue");
+		}
+		cleanup();
+		text.length = 0;
+		wheel(-1, 0, screen, {}, 120);
+		assert(text.length === 0, "dispose restores stock low-delta behavior");
+		cleanup = installTerminalWheelHandler(container, term, () => visible);
+		const oldLowDeltaCleanup = cleanup;
+		cleanup = installTerminalWheelHandler(container, term, () => visible);
+		oldLowDeltaCleanup();
+		wheel(-1, 0, screen, {}, 120);
+		assert(text.length === 1, "replacement has exactly one application-wheel owner");
+		results.push("discrete low-delta SGR bytes, modifiers, reversal, replay and lifecycle");
 		sub.dispose();
 		return results;
 	} finally {

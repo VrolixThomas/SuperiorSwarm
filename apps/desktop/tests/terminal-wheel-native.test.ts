@@ -9,6 +9,7 @@ import { LegacyDaemon } from "./fixtures/legacy-terminal-daemon";
 interface Result {
 	mode: "normal" | "alternate" | "sgr" | "sgr-pixels" | "legacy-return";
 	adapter: boolean;
+	precise?: boolean;
 	sensitivity: number;
 	deltaY: number;
 	deltaX: number;
@@ -84,7 +85,9 @@ test("native Chromium wheel events scroll terminal history and application views
 			]);
 			if (code !== 0) throw Error(`${stdout}\n${stderr}`);
 			const results = JSON.parse(stdout.trim().split("\n").at(-1) ?? "[]") as Result[];
-			expect(results).toHaveLength(49);
+			expect(results).toHaveLength(69);
+			for (const result of results.filter((r) => r.mode === "sgr" && Math.abs(r.deltaY) < 50))
+				console.log("low-delta evidence", JSON.stringify(result));
 			for (const result of results) {
 				expect(result.events).toHaveLength(result.count);
 				expect(result.events.every((event) => event.trusted && event.mode === 0)).toBe(true);
@@ -99,9 +102,29 @@ test("native Chromium wheel events scroll terminal history and application views
 						r.mode === (result.mode === "legacy-return" ? "sgr" : result.mode) &&
 						r.deltaY === result.deltaY &&
 						r.sensitivity === 1 &&
+						r.precise === result.precise &&
 						r.deltaX === result.deltaX
 				);
 				if (!baseline) throw Error("Missing xterm baseline");
+				if (
+					!result.precise &&
+					(result.mode === "sgr" || result.mode === "sgr-pixels") &&
+					Math.abs(result.deltaY) < 50
+				) {
+					expect(result.text.length).toBeGreaterThan(0);
+					expect(result.text.length).toBeLessThanOrEqual(result.count);
+					const encoded = results.find(
+						(r) =>
+							!r.adapter &&
+							r.mode === result.mode &&
+							r.deltaY === -120 &&
+							r.deltaX === 0 &&
+							!r.precise
+					)?.text[0];
+					expect(encoded).toMatch(/^\x1b\[<64;\d+;\d+M$/);
+					for (const report of result.text) expect(report).toBe(encoded);
+					continue;
+				}
 				expect(result.movement).toBe(baseline.movement);
 				expect(result.text).toEqual(baseline.text);
 				if (result.mode === "normal") expect(result.movement).toBeLessThan(0);
