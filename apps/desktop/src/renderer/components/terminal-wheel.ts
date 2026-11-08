@@ -11,8 +11,8 @@ type WheelTerminal = Pick<Terminal, "rows" | "options" | "scrollLines"> & {
 	buffer: { active: Pick<Terminal["buffer"]["active"], "type" | "baseY" | "viewportY"> };
 };
 
-// Pixel deltas intentionally stay with xterm, including legacy wheel fields.
-// This helper only converts standard LINE/PAGE units; no device inference.
+// Normal scrollback pixels stay with xterm, including legacy wheel fields.
+// This helper only converts standard LINE/PAGE scrollback units.
 export function normalizeWheelToRows(
 	deltaY: number,
 	unit: number,
@@ -53,7 +53,7 @@ export function createTerminalWheelHandler(
 		const active = term.buffer.active;
 		const legacy = event as WheelEvent & { wheelDeltaY?: number; wheelDeltaX?: number };
 		// Chromium's discrete wheel ticks are multiples of 120. Precise scrolling
-		// instead exposes -3 * deltaY (including 40px -> 120); don't promote it.
+		// instead exposes rounded -3 * deltaY (including ~40px -> 120).
 		// xterm 6 damps all <50px events as trackpad input, losing small detents.
 		if (
 			forwardApplicationWheel &&
@@ -67,7 +67,7 @@ export function createTerminalWheelHandler(
 			typeof legacy.wheelDeltaY === "number" &&
 			legacy.wheelDeltaY % 120 === 0 &&
 			Math.sign(legacy.wheelDeltaY) === -Math.sign(event.deltaY) &&
-			legacy.wheelDeltaY !== -3 * event.deltaY &&
+			Math.abs(legacy.wheelDeltaY + 3 * event.deltaY) > 1 &&
 			legacy.wheelDeltaX === 0 &&
 			event.deltaX === 0 &&
 			event.deltaZ === 0 &&
