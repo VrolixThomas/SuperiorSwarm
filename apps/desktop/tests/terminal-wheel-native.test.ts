@@ -121,7 +121,8 @@ test("native Chromium wheel events scroll terminal history and application views
 							r.deltaX === 0 &&
 							!r.precise
 					)?.text[0];
-					expect(encoded).toMatch(/^\x1b\[<64;\d+;\d+M$/);
+					expect(encoded?.startsWith("\x1b")).toBe(true);
+					expect(encoded?.slice(1)).toMatch(/^\[<64;\d+;\d+M$/);
 					for (const report of result.text) expect(report).toBe(encoded);
 					continue;
 				}

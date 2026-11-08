@@ -35,7 +35,8 @@ export function normalizeWheelToRows(
 export function createTerminalWheelHandler(
 	term: WheelTerminal,
 	ownsEvent: (event: WheelEvent) => boolean,
-	isMac: boolean
+	isMac: boolean,
+	forwardApplicationWheel?: (event: WheelEvent) => void
 ) {
 	let residue = 0;
 	let direction = 0;
@@ -50,6 +51,39 @@ export function createTerminalWheelHandler(
 	};
 	const handle = (event: WheelEvent) => {
 		const active = term.buffer.active;
+		const legacy = event as WheelEvent & { wheelDeltaY?: number; wheelDeltaX?: number };
+		// Chromium's discrete wheel ticks are multiples of 120. Precise scrolling
+		// instead exposes -3 * deltaY (including 40px -> 120); don't promote it.
+		// xterm 6 damps all <50px events as trackpad input, losing small detents.
+		if (
+			forwardApplicationWheel &&
+			active.type === "alternate" &&
+			term.modes.mouseTrackingMode !== "none" &&
+			term.modes.mouseTrackingMode !== "x10" &&
+			event.deltaMode === 0 &&
+			Number.isFinite(event.deltaY) &&
+			event.deltaY !== 0 &&
+			Math.abs(event.deltaY) < 50 &&
+			typeof legacy.wheelDeltaY === "number" &&
+			legacy.wheelDeltaY % 120 === 0 &&
+			Math.sign(legacy.wheelDeltaY) === -Math.sign(event.deltaY) &&
+			legacy.wheelDeltaY !== -3 * event.deltaY &&
+			legacy.wheelDeltaX === 0 &&
+			event.deltaX === 0 &&
+			event.deltaZ === 0 &&
+			!event.shiftKey &&
+			!event.metaKey &&
+			!(isMac && event.altKey && term.options.macOptionClickForcesSelection) &&
+			!event.defaultPrevented &&
+			event.cancelable &&
+			ownsEvent(event)
+		) {
+			reset();
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			forwardApplicationWheel(event);
+			return;
+		}
 		if (
 			(event.deltaMode !== 1 && event.deltaMode !== 2) ||
 			!Number.isFinite(event.deltaY) ||
@@ -107,8 +141,8 @@ export function createTerminalWheelHandler(
 	return { handle, reset };
 }
 
-// One capture listener precedes xterm 6's descendant viewport listener. Only
-// normal scrollback LINE/PAGE units are handled; application input stays native.
+// One capture listener precedes xterm 6's descendant viewport listener.
+// Application detents are forwarded through xterm, which owns mouse encoding.
 // Returning a custom-wheel callback alone would be too late for the viewport.
 const installed = new WeakMap<HTMLElement, () => void>();
 export function installTerminalWheelHandler(
@@ -146,7 +180,27 @@ export function installTerminalWheelHandler(
 				'button, a, input, select, textarea:not(.xterm-helper-textarea), [contenteditable="true"], [role="dialog"], [data-terminal-wheel-ignore]'
 			);
 		},
-		/Mac/.test(navigator.platform)
+		/Mac/.test(navigator.platform),
+		(event) => {
+			// One replacement event, never repeated reports or queued input. The
+			// line unit avoids xterm's pixel damping; xterm still handles protocol,
+			// coordinates, modifiers and the normal onData/onBinary replay gates.
+			// Dispatch on its screen so owned container padding works as well.
+			surface.dispatchEvent(
+				new WheelEvent("wheel", {
+					bubbles: true,
+					cancelable: true,
+					deltaMode: WheelEvent.DOM_DELTA_LINE,
+					deltaY: Math.sign(event.deltaY),
+					clientX: event.clientX,
+					clientY: event.clientY,
+					ctrlKey: event.ctrlKey,
+					altKey: event.altKey,
+					shiftKey: event.shiftKey,
+					metaKey: event.metaKey,
+				})
+			);
+		}
 	);
 	observer.observe(surface);
 	const bufferChange = term.buffer.onBufferChange(handler.reset);

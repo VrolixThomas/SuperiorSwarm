@@ -359,7 +359,10 @@ async function run() {
 					text.length = 0;
 					wheel(Math.sign(dy), 1, screen, extra);
 					const expected = text.join("");
-					assert(/^\x1b\[<\d+;\d+;\d+M$/.test(expected), "nonzero SGR encoding oracle");
+					assert(
+						expected.startsWith("\x1b") && /^\[<\d+;\d+;\d+M$/.test(expected.slice(1)),
+						"nonzero SGR encoding oracle"
+					);
 					text.length = 0;
 					for (let i = 0; i < 10; i++) wheel(dy, 0, screen, extra, -Math.sign(dy) * 120);
 					assert(
