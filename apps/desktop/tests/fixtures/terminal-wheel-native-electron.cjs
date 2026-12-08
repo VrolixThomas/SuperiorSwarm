@@ -62,6 +62,42 @@ app.whenReady().then(async () => {
 				}
 			}
 		}
+		// Electron exposes Chromium's precise-scrolling flag; CDP wheel input
+		// above is non-precise and supplies 120-unit legacy wheel ticks.
+		for (const mode of ["normal", "sgr"]) {
+			for (const adapter of [false, true]) {
+				for (const deltaY of [-1, -4, -39.9, -40, -40.1, -120, -1200]) {
+					const { x, y, cellHeight } = await window.webContents.executeJavaScript(
+						`window.nativeWheel.setup(${adapter}, ${JSON.stringify(mode)}, 1)`
+					);
+					for (let i = 0; i < 10; i++) {
+						window.webContents.sendInputEvent({
+							type: "mouseWheel",
+							x: Math.round(x),
+							y: Math.round(y),
+							deltaY: -deltaY,
+							deltaX: 0,
+							wheelTicksY: -deltaY / 40,
+							hasPreciseScrollingDeltas: true,
+							canScroll: true,
+						});
+						await window.webContents.executeJavaScript("window.nativeWheel.result()");
+					}
+					const result = await window.webContents.executeJavaScript("window.nativeWheel.result()");
+					results.push({
+						mode,
+						adapter,
+						sensitivity: 1,
+						deltaY,
+						deltaX: 0,
+						count: 10,
+						cellHeight,
+						precise: true,
+						...result,
+					});
+				}
+			}
+		}
 		const replay = JSON.parse(
 			fs.readFileSync(path.join(process.argv[2], "legacy-replay.json"), "utf8")
 		);

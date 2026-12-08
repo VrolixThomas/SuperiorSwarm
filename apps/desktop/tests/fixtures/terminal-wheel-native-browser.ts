@@ -18,6 +18,8 @@ let events: unknown[] = [];
 host.addEventListener(
 	"wheel",
 	(event) => {
+		// Record the native source events, not the adapter's line-unit replacements.
+		if (!event.isTrusted) return;
 		const legacy = event as WheelEvent & { wheelDeltaY: number };
 		events.push({
 			dy: event.deltaY,

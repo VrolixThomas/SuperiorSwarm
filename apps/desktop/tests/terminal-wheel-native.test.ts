@@ -9,6 +9,7 @@ import { LegacyDaemon } from "./fixtures/legacy-terminal-daemon";
 interface Result {
 	mode: "normal" | "alternate" | "sgr" | "sgr-pixels" | "legacy-return";
 	adapter: boolean;
+	precise?: boolean;
 	sensitivity: number;
 	deltaY: number;
 	deltaX: number;
@@ -16,7 +17,7 @@ interface Result {
 	cellHeight: number;
 	movement: number;
 	text: string[];
-	events: Array<{ trusted: boolean; mode: number }>;
+	events: Array<{ trusted: boolean; mode: number; dy: number; legacy: number }>;
 	buffer: string;
 	mouse: string;
 }
@@ -84,11 +85,32 @@ test("native Chromium wheel events scroll terminal history and application views
 			]);
 			if (code !== 0) throw Error(`${stdout}\n${stderr}`);
 			const results = JSON.parse(stdout.trim().split("\n").at(-1) ?? "[]") as Result[];
-			expect(results).toHaveLength(49);
+			expect(results).toHaveLength(77);
+			console.log(
+				"native wheel report counts",
+				JSON.stringify(
+					results
+						.filter((r) => r.mode === "sgr")
+						.map((r) => ({
+							adapter: r.adapter,
+							precise: !!r.precise,
+							delta: r.deltaY,
+							horizontal: r.deltaX,
+							count: r.count,
+							reports: r.text.length,
+						}))
+				)
+			);
 			for (const result of results) {
 				expect(result.events).toHaveLength(result.count);
 				expect(result.events.every((event) => event.trusted && event.mode === 0)).toBe(true);
+				if (result.precise)
+					expect(result.events.every((event) => Math.abs(event.legacy + 3 * event.dy) <= 1)).toBe(
+						true
+					);
 				if (!result.adapter) continue;
+				if (result.mode === "sgr" || result.mode === "sgr-pixels")
+					expect(result.text.length).toBeLessThanOrEqual(result.count * (result.precise ? 8 : 1));
 				if (result.mode === "legacy-return") {
 					expect(result.buffer).toBe("alternate");
 					expect(result.mouse).toBe("any");
@@ -99,9 +121,41 @@ test("native Chromium wheel events scroll terminal history and application views
 						r.mode === (result.mode === "legacy-return" ? "sgr" : result.mode) &&
 						r.deltaY === result.deltaY &&
 						r.sensitivity === 1 &&
+						r.precise === result.precise &&
 						r.deltaX === result.deltaX
 				);
 				if (!baseline) throw Error("Missing xterm baseline");
+				if (
+					!result.precise &&
+					(result.mode === "sgr" || result.mode === "sgr-pixels") &&
+					Math.abs(result.deltaY) < 50
+				) {
+					expect(result.text.length).toBeGreaterThan(0);
+					expect(result.text.length).toBeLessThanOrEqual(result.count * (result.precise ? 8 : 1));
+					const encoded = results.find(
+						(r) =>
+							!r.adapter &&
+							r.mode === result.mode &&
+							r.deltaY === -120 &&
+							r.deltaX === 0 &&
+							!r.precise
+					)?.text[0];
+					if (!encoded) throw Error("Missing nonzero native SGR reference");
+					expect(encoded.startsWith("\x1b")).toBe(true);
+					expect(encoded.slice(1)).toMatch(/^\[<64;\d+;\d+M$/);
+					for (const report of result.text) expect(report).toBe(encoded);
+					continue;
+				}
+				if (result.precise && result.mode === "sgr") {
+					const normal = results.find(
+						(r) => !r.adapter && r.mode === "normal" && r.precise && r.deltaY === result.deltaY
+					);
+					if (!normal) throw Error("Missing precise normal-scrollback oracle");
+					const expected = Math.min(8 * result.count, Math.abs(normal.movement));
+					expect(result.text.length).toBeGreaterThan(0);
+					expect(Math.abs(result.text.length - expected)).toBeLessThanOrEqual(1);
+					continue;
+				}
 				expect(result.movement).toBe(baseline.movement);
 				expect(result.text).toEqual(baseline.text);
 				if (result.mode === "normal") expect(result.movement).toBeLessThan(0);
