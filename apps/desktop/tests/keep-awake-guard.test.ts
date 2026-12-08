@@ -13,6 +13,30 @@ import {
 const exec = promisify(execFile);
 const directories: string[] = [];
 
+function detachedLaunch(command: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("/bin/sh", ["-c", command], {
+			detached: true,
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: 3_000,
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (data) => {
+			stdout += data;
+		});
+		child.stderr.on("data", (data) => {
+			stderr += data;
+		});
+		child.on("error", reject);
+		// close waits for the readiness pipe to close, even after the launcher exits.
+		child.on("close", (code, signal) => {
+			if (code !== 0) reject(new Error(`Launcher exited: ${code ?? signal}: ${stderr}`));
+			else resolve(stdout);
+		});
+	});
+}
+
 async function eventually(condition: () => boolean) {
 	for (let attempt = 0; attempt < 60; attempt++) {
 		if (condition()) return;
@@ -22,7 +46,7 @@ async function eventually(condition: () => boolean) {
 }
 
 function fixture(ownerPid = process.pid) {
-	const dir = mkdtempSync("/tmp/superiorswarm-guard-test-");
+	const dir = mkdtempSync(join(import.meta.dir, ".keep-awake-guard-test-"));
 	directories.push(dir);
 	const lease = mkdtempSync(join(dir, "lease ' $(false) "));
 	const lock = join(dir, "lock");
@@ -39,6 +63,7 @@ if [ "$1" = "-g" ]; then
   echo " SleepDisabled $(/bin/cat ${state})"
 else
   echo "$*" >> ${calls}
+  echo "$PPID" > ${dir}/guardian-pid
   if [ "$2" = 1 ] && [ -f ${dir}/fail-enable ]; then exit 1; fi
   if [ "$2" = 0 ] && [ -f ${dir}/fail-restore ]; then exit 1; fi
   echo "$2" > ${state}
@@ -69,6 +94,41 @@ afterEach(async () => {
 });
 
 describe("closed-lid power guardian", () => {
+	test("starts from a detached authorized-launch context and releases its readiness pipe", async () => {
+		const f = fixture();
+		const nohup = join(f.dir, "nohup");
+		// Model the observed authorized-launch failure at the OS boundary. Merely
+		// creating a detached session does not reproduce Apple's bootstrap failure.
+		writeFileSync(
+			nohup,
+			'#!/bin/sh\necho "nohup: can\'t detach from console: No such process" >&2\nexit 127\n',
+			{ mode: 0o700 }
+		);
+		const command = f.command.replaceAll("/usr/bin/nohup", nohup);
+		// No administrator prompt: execute the real command with isolated stubs.
+		const stdout = await detachedLaunch(command);
+		expect(stdout.trim()).toBe("SUPERIORSWARM_KEEP_AWAKE_READY");
+		expect(existsSync(f.lock)).toBe(true);
+		expect(readFileSync(f.state, "utf8").trim()).toBe("1");
+		rmSync(f.lease, { recursive: true });
+		await eventually(() => !existsSync(f.lock));
+		expect(readFileSync(f.calls, "utf8")).toBe("disablesleep 1\ndisablesleep 0\n");
+	});
+
+	test("survives launcher hangup until the lease is released", async () => {
+		const f = fixture();
+		const stdout = await detachedLaunch(f.command);
+		expect(stdout.trim()).toBe("SUPERIORSWARM_KEEP_AWAKE_READY");
+		const guardianPid = Number(readFileSync(join(f.dir, "guardian-pid"), "utf8").trim());
+		process.kill(guardianPid, "SIGHUP");
+		await delay(1_200);
+		expect(existsSync(f.lock)).toBe(true);
+		expect(readFileSync(f.state, "utf8").trim()).toBe("1");
+		rmSync(f.lease, { recursive: true });
+		await eventually(() => !existsSync(f.lock));
+		expect(readFileSync(f.calls, "utf8")).toBe("disablesleep 1\ndisablesleep 0\n");
+	});
+
 	test("returns readiness, handles quoted paths, and restores sleep on disable", async () => {
 		const f = fixture();
 		const { stdout } = await exec("/bin/sh", ["-c", f.command], { timeout: 3_000 });

@@ -14,6 +14,43 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+export async function authorizeKeepAwake(
+	lease: string,
+	runAppleScript: (script: string) => Promise<string> = async (script) => {
+		const { stdout } = await execFileAsync("/usr/bin/osascript", ["-e", script], {
+			timeout: 120_000,
+			maxBuffer: 16 * 1024,
+		});
+		return stdout;
+	}
+): Promise<void> {
+	const script = buildKeepAwakeAppleScript(buildKeepAwakeCommand(process.pid, lease));
+	let output: string;
+	try {
+		output = (await runAppleScript(script)).trim();
+	} catch (error) {
+		if (error instanceof Error && /-128|User canceled/i.test(error.message)) {
+			throw new Error("Administrator approval was canceled. Keep awake is still off.");
+		}
+		throw new Error(
+			"macOS could not authorize keep awake. Try again and approve the administrator prompt."
+		);
+	}
+	if (output !== "SUPERIORSWARM_KEEP_AWAKE_READY") {
+		// Only our exact, actionable guardian messages are safe for the settings UI.
+		// Unexpected output may contain shell diagnostics, commands, or local paths.
+		const knownErrors = [
+			"Another SuperiorSwarm keep-awake session is active or still restoring sleep.",
+			"Sleep is already disabled by another app or system setting. Turn that off first.",
+		];
+		throw new Error(
+			knownErrors.includes(output)
+				? output
+				: "macOS could not start the keep-awake helper. Try enabling keep awake again."
+		);
+	}
+}
+
 interface KeepAwakeDependencies {
 	platform: string;
 	createLease: () => string;
@@ -30,27 +67,7 @@ const dependencies: KeepAwakeDependencies = {
 	removeLease: (path) => {
 		if (existsSync(path)) rmdirSync(path);
 	},
-	authorize: async (lease) => {
-		const script = buildKeepAwakeAppleScript(buildKeepAwakeCommand(process.pid, lease));
-		let output: string;
-		try {
-			const { stdout } = await execFileAsync("/usr/bin/osascript", ["-e", script], {
-				timeout: 120_000,
-				maxBuffer: 16 * 1024,
-			});
-			output = stdout.trim();
-		} catch (error) {
-			if (error instanceof Error && /-128|User canceled/i.test(error.message)) {
-				throw new Error("Administrator approval was canceled. Keep awake is still off.");
-			}
-			throw new Error(
-				"macOS could not authorize keep awake. Try again and approve the administrator prompt."
-			);
-		}
-		if (output !== "SUPERIORSWARM_KEEP_AWAKE_READY") {
-			throw new Error(output || "macOS could not enable closed-lid operation.");
-		}
-	},
+	authorize: authorizeKeepAwake,
 	readSleepDisabled: async () => {
 		const { stdout } = await execFileAsync("/usr/bin/pmset", ["-g"], { timeout: 5_000 });
 		return isSleepDisabled(stdout);

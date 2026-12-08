@@ -57,7 +57,10 @@ exec >/dev/null 2>&1
 while owner_alive; do /bin/sleep 1; done
 `;
 
-	return `${["/usr/bin/nohup", "/bin/sh", "-c", script, "sh", String(ownerPid), leasePath].map(shellLiteral).join(" ")} </dev/null 2>&1 &`;
+	// Apple's nohup tries to detach from the console via launchd, which can fail
+	// inside an administrator-authorized AppleScript before our guardian starts.
+	// Ignore HUP before exec so the guardian inherits it from its first instruction.
+	return `(trap '' HUP; exec ${["/bin/sh", "-c", script, "sh", String(ownerPid), leasePath].map(shellLiteral).join(" ")}) </dev/null 2>&1 &`;
 }
 
 export function buildKeepAwakeAppleScript(command: string): string {
