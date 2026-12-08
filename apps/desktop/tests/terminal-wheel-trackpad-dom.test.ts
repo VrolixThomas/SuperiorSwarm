@@ -93,7 +93,7 @@ function fixture() {
 	};
 	const forwarded: Array<{ dy: number; x: number; y: number; alt: boolean }> = [];
 	root.addEventListener("wheel", (event) => {
-		if (event.deltaMode === 1)
+		if (event instanceof TestWheelEvent && event.deltaMode === 1)
 			forwarded.push({ dy: event.deltaY, x: event.clientX, y: event.clientY, alt: event.altKey });
 	});
 	const dispose = installTerminalWheelHandler(

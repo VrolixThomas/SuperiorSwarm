@@ -6,6 +6,9 @@
 		"./terminal-wheel-electron.test.ts",
 		"./terminal-wheel-native.test.ts",
 		"./fixtures/terminal-wheel-browser.ts",
-		"./fixtures/terminal-wheel-native-browser.ts"
+		"./fixtures/terminal-wheel-native-browser.ts",
+		"./terminal-wheel-trackpad.test.ts",
+		"./terminal-wheel-trackpad-dom.test.ts",
+		"./fixtures/terminal-trackpad-browser.ts"
 	]
 }

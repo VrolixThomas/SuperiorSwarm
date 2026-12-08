@@ -4,6 +4,7 @@ import { installTerminalInput } from "../../src/renderer/components/terminal-inp
 import { writeTerminalReplay } from "../../src/renderer/components/terminal-replay";
 import { installTerminalWheelHandler } from "../../src/renderer/components/terminal-wheel";
 import { encodeTerminalReplay } from "../../src/shared/terminal-replay";
+import { runTrackpadBrowserTests } from "./terminal-trackpad-browser";
 
 const assert = (condition: unknown, label: string) => {
 	if (!condition) throw Error(label);
@@ -404,6 +405,8 @@ async function run() {
 		wheel(-1, 0, screen, {}, 120);
 		assert(text.length === 1, "replacement has exactly one application-wheel owner");
 		results.push("discrete low-delta SGR bytes, modifiers, reversal, replay and lifecycle");
+		console.log("trackpad gesture comparison", await runTrackpadBrowserTests());
+		results.push("precise Mac gestures match visible normal-scrollback distance");
 		sub.dispose();
 		return results;
 	} finally {

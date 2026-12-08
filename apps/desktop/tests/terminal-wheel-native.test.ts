@@ -110,7 +110,7 @@ test("native Chromium wheel events scroll terminal history and application views
 					);
 				if (!result.adapter) continue;
 				if (result.mode === "sgr" || result.mode === "sgr-pixels")
-					expect(result.text.length).toBeLessThanOrEqual(result.count);
+					expect(result.text.length).toBeLessThanOrEqual(result.count * (result.precise ? 8 : 1));
 				if (result.mode === "legacy-return") {
 					expect(result.buffer).toBe("alternate");
 					expect(result.mouse).toBe("any");
@@ -131,7 +131,7 @@ test("native Chromium wheel events scroll terminal history and application views
 					Math.abs(result.deltaY) < 50
 				) {
 					expect(result.text.length).toBeGreaterThan(0);
-					expect(result.text.length).toBeLessThanOrEqual(result.count);
+					expect(result.text.length).toBeLessThanOrEqual(result.count * (result.precise ? 8 : 1));
 					const encoded = results.find(
 						(r) =>
 							!r.adapter &&
@@ -144,6 +144,16 @@ test("native Chromium wheel events scroll terminal history and application views
 					expect(encoded.startsWith("\x1b")).toBe(true);
 					expect(encoded.slice(1)).toMatch(/^\[<64;\d+;\d+M$/);
 					for (const report of result.text) expect(report).toBe(encoded);
+					continue;
+				}
+				if (result.precise && result.mode === "sgr") {
+					const normal = results.find(
+						(r) => !r.adapter && r.mode === "normal" && r.precise && r.deltaY === result.deltaY
+					);
+					if (!normal) throw Error("Missing precise normal-scrollback oracle");
+					const expected = Math.min(8 * result.count, Math.abs(normal.movement));
+					expect(result.text.length).toBeGreaterThan(0);
+					expect(Math.abs(result.text.length - expected)).toBeLessThanOrEqual(1);
 					continue;
 				}
 				expect(result.movement).toBe(baseline.movement);
