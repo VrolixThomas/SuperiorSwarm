@@ -4,6 +4,33 @@ User-requested strict TDD, derived from the reported fullscreen Codex failure.
 Baseline: `17a316bf`. xterm 6.0.0, Electron 40.8.5, Chromium 144.0.7559.236,
 Bun 1.3.9 on macOS. No physical device or live Codex session was driven.
 
+## December 8 recording review — scroll-feel acceptance still open
+
+The user reported that Codex scrolling still feels uneven and less intuitive
+than Claude, and supplied two Desktop recordings: `Screen Recording 2026-12-08
+at 22.48.33.mov` (Codex 0.174.0) and `Screen Recording 2026-12-08 at
+22.49.37.mov` (Claude). Both were inspected as frame sequences. This feedback
+does not satisfy the physical-device acceptance gate; the earlier GREEN results
+prove the narrow report-delivery fix, not equivalent scrolling feel.
+
+An approximate image-translation analysis found 134 trackable Codex movements:
+126 at 30 recorded pixels (one text row), eight at 60. Of 124 trackable Claude
+movements, 70 were 30 pixels, with the others ranging from 60 to 270. These are
+selected visible frame transitions, not wheel events, latency measurements, or
+an equal-input benchmark. Both views move in text-row increments. Codex's much
+less variable distance response warrants investigation before adding smoothing
+or changing report counts.
+
+The recordings contain no wheel delta/timestamp stream, so they cannot identify
+whether the remaining mismatch is input classification, lost wheel distance,
+event pacing, or application processing. Device type and whether the recorded
+window is the worktree development build were requested from the user. A dev
+process from this worktree was running, but that alone does not identify the
+recorded window. Next evidence must correlate physical gestures, emitted reports
+and visible transcript movement. No additional scrolling code was changed on
+the basis of these videos. Local analysis artifacts are in ignored
+`out/scroll-recording-review/`; recordings were read without modification.
+
 ## Cause and bounded behavior
 
 `CoreMouseService.consumeWheelEvent` divides pixel input by cell height, applies
