@@ -139,10 +139,11 @@ if (inIsolatedFileBrowserTest(import.meta.path, "agent-only worktree preparation
 			expect(captured?.signal?.aborted).toBe(true);
 			store.fail(run, "cancelled");
 			mode = "success";
-			const next = store.begin(identity, agent, ["file.ts"]);
-			const launch = await runtime.startMapping({ run: next, agent, alsoReview: false });
+			const next = store.begin(identity, agent, ["file.ts"], { alsoReview: true });
+			const launch = await runtime.startMapping({ run: next, agent, alsoReview: true });
 			expect(launch?.worktreePath).toBe(realpathSync(tree));
 			expect(launches).toEqual([realpathSync(tree)]);
+			expect(store.getRun(next.id)?.reviewDraftId).toBe(`reading-path-${next.id}`);
 			expect(git("rev-parse", "HEAD")).toBe(head);
 			store.fail(next, "fixture finished");
 			mode = "unlinked";

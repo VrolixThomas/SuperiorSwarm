@@ -10,12 +10,14 @@ import { setupTestDb } from "./helpers/db";
 let account = "me";
 let feedback: PRFeedbackEvent[] = [];
 let fail = false;
+let beforeFeedbackReturns: (() => void) | undefined;
 mock.module("../src/main/activity-queue/pr-scope", () => ({
 	currentPRScope: () => ({ accountId: account, host: "github.com" }),
 }));
 mock.module("../src/main/activity-queue/pr-feedback-fetch", () => ({
 	fetchPRFeedback: async () => {
 		if (fail) throw new Error("offline");
+		beforeFeedbackReturns?.();
 		return feedback;
 	},
 }));
@@ -69,9 +71,10 @@ beforeEach(() => {
 	account = "me";
 	feedback = [];
 	fail = false;
+	beforeFeedbackReturns = undefined;
 	getDb().delete(activityQueueSources).run();
 });
-test("author and reviewer queues stay distinct; own baseline and self-comments silent", async () => {
+test("authored PRs exclude self-comments and remain separate from review requests", async () => {
 	await poll();
 	expect(queue().list().items[0]?.kind).toBe("pr-review");
 	getDb().delete(activityQueueSources).run();
@@ -108,6 +111,29 @@ test("feedback resolution, failed poll, Done and later new event", async () => {
 	feedback = feedback.map((e) => ({ ...e, resolved: true }));
 	await poll({ ...pr, role: "author" });
 	expect(queue().list().items).toEqual([]);
+});
+test("Done during a feedback refresh only dismisses the occurrence the user saw", async () => {
+	const owned = { ...pr, role: "author" as const };
+	const first = {
+		id: "first",
+		authorId: "other",
+		author: "Reviewer",
+		body: "First request",
+		at: 1,
+	};
+	feedback = [first];
+	await poll(owned);
+	const item = queue().list().items[0];
+	if (!item) throw new Error("Missing first feedback occurrence");
+	expect(item.reasons.map((r) => r.code)).toEqual(["first"]);
+	feedback.push({ ...first, id: "second", at: 2 });
+	beforeFeedbackReturns = () => queue().acknowledge(item);
+	await poll(owned);
+	expect(
+		queue()
+			.list()
+			.items[0]?.reasons.map((r) => r.code)
+	).toEqual(["second"]);
 });
 test("outside-queue review on current head clears re-review", async () => {
 	await poll(pr, { ...facts, reviewRequested: false, viewerReviewHead: "older" });
@@ -226,4 +252,41 @@ test("review stays pending when bounded review window loses viewer history", asy
 	});
 	console.log("Pending after unknown bounded viewer history:", queue().list().items.length);
 	expect(queue().list().items).toHaveLength(1);
+});
+
+test("first Bitbucket approval after a requested head update clears the review", async () => {
+	const bb = { ...pr, provider: "bitbucket" as const };
+	const observe = (headSha: string, extra: Partial<PRActivityFacts> = {}) =>
+		observeScopedPRPoll(
+			[bb],
+			new Map([["bitbucket:owner/repo#7", { ...facts, headSha, ...extra }]]),
+			new Map()
+		);
+	await observe("first");
+	await observe("second");
+	expect(queue().list().items).toHaveLength(1);
+	await observe("second", {
+		reviewRequested: false,
+		viewerReviewState: "approved",
+		viewerReviewToken: "approval",
+	});
+	expect(queue().list().items).toEqual([]);
+});
+
+test("incoming reviews are visible while authored feedback is still fetching", async () => {
+	let reviewVisibleDuringFetch = false;
+	beforeFeedbackReturns = () => {
+		reviewVisibleDuringFetch = queue()
+			.list()
+			.items.some((item) => item.kind === "pr-review");
+	};
+	await observeScopedPRPoll(
+		[{ ...pr, number: 8, role: "author" }, pr],
+		new Map([
+			["github:owner/repo#8", { ...facts, authorAccountId: "me", reviewRequested: undefined }],
+			["github:owner/repo#7", facts],
+		]),
+		new Map()
+	);
+	expect(reviewVisibleDuringFetch).toBe(true);
 });

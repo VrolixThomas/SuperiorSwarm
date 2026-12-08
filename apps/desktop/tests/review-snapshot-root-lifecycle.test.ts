@@ -16,6 +16,9 @@ if (
 	const { _setDbForTesting } = await import("../src/main/db");
 	const schema = await import("../src/main/db/schema");
 	const { getReviewSnapshotRoot } = await import("../src/main/review-explanation/workspace-root");
+	const { reviewRevisionAcquisition } = await import(
+		"../src/main/review-explanation/acquisition-service"
+	);
 	const { ReviewSnapshotService } = await import("../src/main/review-explanation/snapshot");
 	test("a logical PR snapshot remains readable after the agent worktree is linked or removed", async () => {
 		const directory = mkdtempSync(join(tmpdir(), "review-root-lifecycle-"));
@@ -60,6 +63,13 @@ if (
 			.run();
 		_setDbForTesting(db);
 		try {
+			await reviewRevisionAcquisition.acquire({
+				workspaceId: "w",
+				review: { provider: "github", owner: "o", repo: "r", number: 1 },
+				headOid: head,
+				targetTipOid: base,
+			});
+			expect(db.select().from(schema.worktrees).all()).toHaveLength(0);
 			const service = new ReviewSnapshotService({
 				resolveRoot: async (id) => getReviewSnapshotRoot(id),
 			});

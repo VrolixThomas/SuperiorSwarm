@@ -122,7 +122,9 @@ export interface GitProvider {
 
 	isConnected(): boolean;
 
-	getMyPRs(): Promise<NormalizedPR[]>;
+	getMyPRs(
+		onRepositoryFailure?: (owner: string, repo: string, error: unknown) => void
+	): Promise<NormalizedPR[]>;
 	getPRState(owner: string, repo: string, prNumber: number): Promise<PRState>;
 
 	getPRComments(owner: string, repo: string, prNumber: number): Promise<NormalizedComment[]>;

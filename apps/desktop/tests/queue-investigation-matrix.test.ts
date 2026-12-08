@@ -236,6 +236,93 @@ for (const provider of ["claude", "codex"] as const) {
 			s.manager.dispose();
 		}
 	});
+	test(`${provider}: a direct follow-up retires an ownerless completion in the sole existing conversation`, async () => {
+		const s = await scenario(provider, "worktree", false);
+		try {
+			getDb().delete(terminalSessions).where(eq(terminalSessions.id, s.sibling)).run();
+			const started = s.event("SessionStart");
+			started.timestamp = Date.now() - 10_000;
+			s.manager.handleAgentEvent(started);
+			const legacy = {
+				kind: "workspace" as const,
+				projectId: s.projectId,
+				workspaceId: s.workspaceId,
+			};
+			await setStatus(legacy, { phase: "done", statusText: "Completed task" });
+			expect((await s.items()).some((i) => i.id === workspaceSourceId(s.workspaceId))).toBe(true);
+			s.manager.handleAgentEvent(s.event("UserPromptSubmit", "continued-in-chat"));
+			expect((await s.items()).some((i) => i.id === workspaceSourceId(s.workspaceId))).toBe(false);
+			await setStatus(legacy, { phase: "blocked", needs: "Clarification" });
+			s.manager.handleAgentEvent(s.event("UserPromptSubmit", "unrelated"));
+			expect((await s.items()).some((i) => i.id === workspaceSourceId(s.workspaceId))).toBe(true);
+		} finally {
+			s.manager.dispose();
+		}
+	});
+
+	test(`${provider}: a sibling prevents an ownerless completion from being retired`, async () => {
+		const s = await scenario(provider, "worktree", false);
+		try {
+			const first = s.event("SessionStart");
+			first.timestamp = Date.now() - 10_000;
+			s.manager.handleAgentEvent(first);
+			await setStatus(
+				{ kind: "workspace", projectId: s.projectId, workspaceId: s.workspaceId },
+				{ phase: "done", statusText: "Sibling task complete" }
+			);
+			s.manager.handleAgentEvent(s.event("UserPromptSubmit", "other-work"));
+			expect((await s.items()).some((i) => i.id === workspaceSourceId(s.workspaceId))).toBe(true);
+		} finally {
+			s.manager.dispose();
+		}
+	});
+	test(`${provider}: a replacement conversation cannot consume an older ownerless completion`, async () => {
+		const s = await scenario(provider, "worktree", false);
+		try {
+			getDb().delete(terminalSessions).where(eq(terminalSessions.id, s.sibling)).run();
+			const started = s.event("SessionStart");
+			started.timestamp = Date.now() - 10_000;
+			s.manager.handleAgentEvent(started);
+			await setStatus(
+				{ kind: "workspace", projectId: s.projectId, workspaceId: s.workspaceId },
+				{ phase: "done", statusText: "Previous chat completed" }
+			);
+			for (const event of [
+				s.event("SessionStart"),
+				s.event("UserPromptSubmit", "replacement-turn"),
+			]) {
+				event.providerSessionId = "replacement";
+				expect(s.manager.handleAgentEvent(event)).not.toBeNull();
+			}
+			expect((await s.items()).some((i) => i.id === workspaceSourceId(s.workspaceId))).toBe(true);
+		} finally {
+			s.manager.dispose();
+		}
+	});
+
+	test(`${provider}: re-registering a terminal without prior hooks cannot claim its old completion`, async () => {
+		const s = await scenario(provider, "worktree", true);
+		try {
+			getDb().delete(terminalSessions).where(eq(terminalSessions.id, s.sibling)).run();
+			await setStatus(
+				{ kind: "workspace", projectId: s.projectId, workspaceId: s.workspaceId },
+				{ phase: "done", statusText: "Previous chat completed" }
+			);
+			await Bun.sleep(2);
+			s.manager.registerManagedSession({
+				...s.ctx,
+				provider,
+				providerSessionId: "replacement",
+				skipPermissions: false,
+			});
+			const prompt = s.event("UserPromptSubmit", "replacement-turn");
+			prompt.providerSessionId = "replacement";
+			expect(s.manager.handleAgentEvent(prompt)).not.toBeNull();
+			expect((await s.items()).some((i) => i.id === workspaceSourceId(s.workspaceId))).toBe(true);
+		} finally {
+			s.manager.dispose();
+		}
+	});
 	test(`${provider}: managed sibling cannot clear a legacy ownerless manual report`, async () => {
 		const s = await scenario(provider, "worktree", false);
 		try {
@@ -247,7 +334,7 @@ for (const provider of ["claude", "codex"] as const) {
 				providerSessionId: `${s.sibling}-conversation`,
 				skipPermissions: false,
 			});
-			// Actual installed MCP uses this ownerless context even with terminal env set.
+			// Older installations may have published only the workspace identity.
 			await setStatus(
 				{ kind: "workspace", projectId: s.projectId, workspaceId: s.workspaceId },
 				{ phase: "blocked", needs: "Manual chat needs amber or blue" }

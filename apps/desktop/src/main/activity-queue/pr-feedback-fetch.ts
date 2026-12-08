@@ -1,4 +1,10 @@
 import { atlassianFetch } from "../atlassian/auth";
+import {
+	type BitbucketComment,
+	bitbucketCommentRoot,
+	getBitbucketPRComments,
+} from "../atlassian/bitbucket";
+import { BITBUCKET_API_BASE } from "../atlassian/constants";
 import { githubFetch, githubGraphQL } from "../github/auth";
 import type { PRFeedbackEvent } from "./pr-feedback";
 export async function githubPages<T>(path: string): Promise<T[]> {
@@ -83,7 +89,7 @@ export async function fetchPRFeedback(
 					};
 				};
 			} = await githubGraphQL(
-				"query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved path line diffSide comments(first:100){pageInfo{hasNextPage} nodes{id body createdAt author{login ... on User{databaseId}}}}}}}}}",
+				"query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved path line diffSide comments(first:100){pageInfo{hasNextPage} nodes{id body createdAt author{login ... on User{databaseId} ... on Bot{databaseId}}}}}}}}}",
 				{ owner, repo, number, cursor }
 			);
 			const threads = data.repository?.pullRequest?.reviewThreads;
@@ -115,12 +121,11 @@ export async function fetchPRFeedback(
 		throw new Error("Review thread limit exceeded.");
 	}
 	const result: PRFeedbackEvent[] = [];
-	const stateResponse = await atlassianFetch(
-		"bitbucket",
-		`https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pullrequests/${number}`
-	);
+	const prUrl = `${BITBUCKET_API_BASE}/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pullrequests/${number}`;
+	const stateResponse = await atlassianFetch("bitbucket", prUrl);
 	if (!stateResponse.ok) throw new Error("Bitbucket review state unavailable.");
 	const state = (await stateResponse.json()) as {
+		task_count?: number;
 		participants?: {
 			user?: { account_id?: string; display_name?: string };
 			state?: string;
@@ -130,53 +135,102 @@ export async function fetchPRFeedback(
 	if (!Array.isArray(state.participants))
 		throw new Error("Bitbucket review participants incomplete.");
 	for (const participant of state.participants)
-		if (
-			participant.state === "changes_requested" &&
-			participant.user?.account_id &&
-			participant.participated_on
-		)
+		if (participant.state === "changes_requested" && participant.user?.account_id)
 			result.push({
-				id: `review:${participant.user.account_id}:${participant.participated_on}`,
+				id: `review:${participant.user.account_id}:${participant.participated_on ?? "current"}`,
 				authorId: participant.user.account_id,
 				author: participant.user.display_name ?? participant.user.account_id,
 				body: "Requested changes on your PR.",
-				at: Date.parse(participant.participated_on) || 0,
+				at: Date.parse(participant.participated_on ?? "") || 0,
 			});
-	let next: string | undefined =
-		`https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pullrequests/${number}/comments?pagelen=100`;
-	for (let page = 0; next && page < 100; page++) {
-		if (!next.startsWith("https://api.bitbucket.org/2.0/"))
-			throw new Error("Unexpected activity pagination host.");
-		const response = await atlassianFetch("bitbucket", next);
-		if (!response.ok) throw new Error("Bitbucket feedback unavailable.");
-		const data = (await response.json()) as {
-			values: {
-				id: number;
-				deleted?: boolean;
-				content: { raw: string };
-				user: { account_id: string; display_name: string };
-				created_on: string;
-				inline?: { path?: string; to?: number; from?: number };
-			}[];
-			next?: string;
-		};
-		if (!Array.isArray(data.values)) throw new Error("Bitbucket feedback incomplete.");
-		for (const e of data.values)
-			if (e.user?.account_id)
-				result.push({
-					id: `comment:${e.id}`,
-					authorId: e.user.account_id,
-					author: e.user.display_name,
-					body: e.content?.raw ?? "",
-					at: Date.parse(e.created_on) || 0,
-					resolved: e.deleted,
-					threadId: String(e.id),
-					filePath: e.inline?.path,
-					lineNumber: e.inline?.to ?? e.inline?.from ?? null,
-					side: e.inline?.to != null ? "RIGHT" : e.inline?.from != null ? "LEFT" : null,
-				});
-		next = data.next;
+	const [comments, tasks] = await Promise.all([
+		getBitbucketPRComments(owner, repo, number, 100),
+		state.task_count === 0 ? [] : fetchBitbucketTasks(prUrl),
+	]);
+	const byId = new Map(comments.map((comment) => [comment.id, comment]));
+	for (const comment of comments) {
+		if (!comment.authorAccountId || comment.pending) continue;
+		const root = bitbucketCommentRoot(comment, byId);
+		result.push({
+			id: `comment:${comment.id}`,
+			authorId: comment.authorAccountId,
+			author: comment.author,
+			body: comment.body,
+			at: Date.parse(comment.createdAt) || 0,
+			resolved: comment.deleted || root?.isResolved,
+			threadId: root && String(root.id),
+			...feedbackLocation(root),
+		});
 	}
-	if (next) throw new Error("Bitbucket feedback limit exceeded.");
+	for (const task of tasks) {
+		if (!task.creator?.account_id || task.pending) continue;
+		const comment = task.comment && byId.get(task.comment.id);
+		const root = comment && bitbucketCommentRoot(comment, byId);
+		result.push({
+			id: `task:${task.id}`,
+			authorId: task.creator.account_id,
+			author: task.creator.display_name ?? task.creator.account_id,
+			body: task.content?.raw?.trim() || "Review task on your PR.",
+			at: Date.parse(task.created_on) || 0,
+			resolved: task.state === "RESOLVED",
+			// A linked comment provides context. Resolving its thread cannot complete a task.
+			...feedbackLocation(root),
+		});
+	}
 	return result;
+}
+
+function feedbackLocation(root: BitbucketComment | undefined) {
+	return {
+		filePath: root?.filePath ?? undefined,
+		lineNumber: root?.lineNumber,
+		side: root?.diffSide,
+	};
+}
+
+interface BitbucketTask {
+	id: number;
+	creator?: { account_id?: string; display_name?: string };
+	content?: { raw?: string };
+	state: "RESOLVED" | "UNRESOLVED";
+	pending?: boolean;
+	created_on: string;
+	comment?: { id: number };
+}
+
+async function fetchBitbucketTasks(prUrl: string) {
+	const endpoint = new URL(`${prUrl}/tasks`);
+	let next: string | undefined = `${endpoint}?pagelen=100`;
+	const tasks: BitbucketTask[] = [];
+	const pages = new Set<string>();
+	while (next) {
+		const url = new URL(next);
+		if (
+			url.origin !== endpoint.origin ||
+			url.pathname !== endpoint.pathname ||
+			url.username ||
+			url.password ||
+			pages.has(url.href) ||
+			pages.size >= 100
+		)
+			throw new Error("Unexpected Bitbucket task pagination.");
+		pages.add(url.href);
+		const response = await atlassianFetch("bitbucket", url.href);
+		if (!response.ok) throw new Error("Bitbucket tasks unavailable.");
+		const page = (await response.json()) as { values: BitbucketTask[]; next?: string };
+		if (
+			!Array.isArray(page.values) ||
+			(page.next != null && (typeof page.next !== "string" || !page.next)) ||
+			page.values.some(
+				(task) =>
+					!task ||
+					!Number.isSafeInteger(task.id) ||
+					!["RESOLVED", "UNRESOLVED"].includes(task.state)
+			)
+		)
+			throw new Error("Bitbucket task page is incomplete.");
+		tasks.push(...page.values);
+		next = page.next;
+	}
+	return tasks;
 }

@@ -12,6 +12,7 @@ import { startControlPlane } from "../src/main/control-plane";
 import { getDb } from "../src/main/db";
 import { projects, terminalSessions, workspaces } from "../src/main/db/schema";
 import { AgentSessionManager } from "../src/main/services/agent-session-manager";
+import { entryFor } from "../src/main/services/global-mcp-install";
 import type { DaemonClient } from "../src/main/terminal/daemon-client";
 import { seedProject, seedWorkspace, setupTestDb } from "./helpers/db";
 
@@ -62,6 +63,17 @@ for (const provider of ["claude", "codex"] as const)
 			JSON.stringify({ port: control.port, token: control.token }),
 			{ mode: 0o600 }
 		);
+		const terminalEnv = {
+			SUPERIORSWARM_USER_DATA: root,
+			AGENT_NOTIFY_WORKSPACE_ID: workspaceId,
+			AGENT_NOTIFY_TERMINAL_ID: terminalId,
+		};
+		// Codex passes only names in the installed MCP entry through to its child.
+		const forwarded = entryFor("toml", "/fixture-launcher").env_vars as string[];
+		const mcpEnv =
+			provider === "codex"
+				? Object.fromEntries(Object.entries(terminalEnv).filter(([key]) => forwarded.includes(key)))
+				: terminalEnv;
 		const clients: Client[] = [];
 		async function connect() {
 			const client = new Client({ name: "cold-start-investigator", version: "1" });
@@ -76,9 +88,7 @@ for (const provider of ["claude", "codex"] as const)
 					cwd: root,
 					env: {
 						ELECTRON_RUN_AS_NODE: "1",
-						SUPERIORSWARM_USER_DATA: root,
-						AGENT_NOTIFY_WORKSPACE_ID: workspaceId,
-						AGENT_NOTIFY_TERMINAL_ID: terminalId,
+						...mcpEnv,
 					},
 					stderr: "pipe",
 				})

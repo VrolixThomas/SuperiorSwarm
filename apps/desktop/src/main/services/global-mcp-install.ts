@@ -51,6 +51,7 @@ export function entryFor(
 			? {
 					env_vars: [
 						"AGENT_NOTIFY_WORKSPACE_ID",
+						"AGENT_NOTIFY_TERMINAL_ID",
 						"SUPERIORSWARM_TASK_TOKEN",
 						"SUPERIORSWARM_MANAGER_TOKEN",
 						"SUPERIORSWARM_USER_DATA",

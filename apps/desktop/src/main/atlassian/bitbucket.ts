@@ -42,7 +42,12 @@ interface BitbucketApiPR extends BitbucketCompactPR {
 	updated_on: string;
 }
 
-function mapPR(pr: BitbucketApiPR, workspace: string, repoSlug: string): BitbucketPullRequest {
+function mapPR(
+	pr: BitbucketApiPR,
+	workspace: string,
+	repoSlug: string,
+	accountId: string
+): BitbucketPullRequest {
 	return {
 		id: pr.id,
 		title: pr.title,
@@ -58,7 +63,7 @@ function mapPR(pr: BitbucketApiPR, workspace: string, repoSlug: string): Bitbuck
 			? { branch: { name: pr.destination.branch.name ?? "" } }
 			: undefined,
 		headCommitSha: pr.source.commit?.hash ?? "",
-		activity: bitbucketActivity(pr, getAuth("bitbucket")?.accountId),
+		activity: bitbucketActivity(pr, accountId),
 	};
 }
 
@@ -101,72 +106,46 @@ async function getBitbucketRepos(): Promise<Array<{ workspace: string; repoSlug:
 	return repos;
 }
 
-export async function getMyPullRequests(): Promise<BitbucketPullRequest[]> {
+type RepoListingFailure = (owner: string, repo: string, error: unknown) => void;
+
+async function listMyBitbucketPRs(
+	role: "author" | "reviewers",
+	onFailure?: RepoListingFailure
+): Promise<BitbucketPullRequest[]> {
 	const auth = getAuth("bitbucket");
 	if (!auth) return [];
-
 	const repos = await getBitbucketRepos();
-	if (repos.length === 0) return [];
-
 	const allPRs: BitbucketPullRequest[] = [];
-
+	// Collection responses omit reviewers and participants unless explicitly requested.
+	const fields = "+values.reviewers,+values.participants,+values.author.account_id,+values.draft";
+	const params = new URLSearchParams({
+		pagelen: "50",
+		q: `state="OPEN" AND ${role}.account_id=${JSON.stringify(auth.accountId)}`,
+		fields,
+	});
 	for (const { workspace, repoSlug } of repos) {
-		// NOTES:
-		// 1. Bitbucket Cloud's `/pullrequests` listing endpoint caps `pagelen`
-		//    at 50. Bumping this above 50 returns 400 Bad Request. Other
-		//    Bitbucket endpoints (comments, statuses, diffstat) accept higher
-		//    values, but this one does not — leave it at 50.
-		// 2. State filter MUST be inside the `q=` BBQL expression, not a
-		//    standalone `state=` parameter. When both are present, Bitbucket
-		//    silently ignores the standalone `state=` and applies only `q=`,
-		//    which means a query like `q=author.account_id="..."` returns
-		//    PRs in EVERY state — including 1000s of merged/declined ones.
-		//    See https://jira.atlassian.com/browse/BCLOUD-21305 for the
-		//    quirk; the fix is to AND `state="OPEN"` into the q expression.
-		const q = `state%3D%22OPEN%22%20AND%20author.account_id%3D%22${auth.accountId}%22`;
-		const initialUrl = `${BITBUCKET_API_BASE}/repositories/${workspace}/${repoSlug}/pullrequests?pagelen=50&q=${q}`;
-		const apiPrs = await paginateBitbucket<BitbucketApiPR>(initialUrl, async (url) => {
-			const res = await atlassianFetch("bitbucket", url);
-			if (!res.ok) {
-				throw new Error(`Bitbucket pullrequests fetch failed: ${res.status} ${res.statusText}`);
-			}
-			return (await res.json()) as { values: BitbucketApiPR[]; next?: string };
-		});
-		for (const pr of apiPrs) {
-			allPRs.push(mapPR(pr, workspace, repoSlug));
+		const url = `${BITBUCKET_API_BASE}/repositories/${encodeURIComponent(workspace)}/${encodeURIComponent(repoSlug)}/pullrequests?${params}`;
+		try {
+			const prs = await paginateBitbucket<BitbucketApiPR>(url, async (page) => {
+				const res = await atlassianFetch("bitbucket", page);
+				if (!res.ok) throw new Error(`Bitbucket PR listing failed (HTTP ${res.status})`);
+				return (await res.json()) as { values: BitbucketApiPR[]; next?: string };
+			});
+			allPRs.push(...prs.map((pr) => mapPR(pr, workspace, repoSlug, auth.accountId)));
+		} catch (error) {
+			if (!onFailure) throw error;
+			onFailure(workspace, repoSlug, error);
 		}
 	}
-
 	return allPRs;
 }
 
-export async function getReviewRequests(): Promise<BitbucketPullRequest[]> {
-	const auth = getAuth("bitbucket");
-	if (!auth) return [];
+export function getMyPullRequests(onFailure?: RepoListingFailure) {
+	return listMyBitbucketPRs("author", onFailure);
+}
 
-	const repos = await getBitbucketRepos();
-	if (repos.length === 0) return [];
-
-	const allPRs: BitbucketPullRequest[] = [];
-
-	for (const { workspace, repoSlug } of repos) {
-		// See notes in getMyPullRequests above: pagelen capped at 50, AND state
-		// must be baked into the `q=` expression or Bitbucket returns every state.
-		const q = `state%3D%22OPEN%22%20AND%20reviewers.account_id%3D%22${auth.accountId}%22`;
-		const initialUrl = `${BITBUCKET_API_BASE}/repositories/${workspace}/${repoSlug}/pullrequests?pagelen=50&q=${q}`;
-		const apiPrs = await paginateBitbucket<BitbucketApiPR>(initialUrl, async (url) => {
-			const res = await atlassianFetch("bitbucket", url);
-			if (!res.ok) {
-				throw new Error(`Bitbucket review requests fetch failed: ${res.status} ${res.statusText}`);
-			}
-			return (await res.json()) as { values: BitbucketApiPR[]; next?: string };
-		});
-		for (const pr of apiPrs) {
-			allPRs.push(mapPR(pr, workspace, repoSlug));
-		}
-	}
-
-	return allPRs;
+export function getReviewRequests(onFailure?: RepoListingFailure) {
+	return listMyBitbucketPRs("reviewers", onFailure);
 }
 
 interface BitbucketRevisionSide {
@@ -248,13 +227,14 @@ export async function getPRState(
 	repoSlug: string,
 	prId: number
 ): Promise<{ headSha: string; state: string; activity: PRActivityFacts }> {
+	const accountId = getAuth("bitbucket")?.accountId;
 	const res = await atlassianFetch(
 		"bitbucket",
 		`${BITBUCKET_API_BASE}/repositories/${workspace}/${repoSlug}/pullrequests/${prId}`
 	);
 	if (!res.ok) throw new Error(`Bitbucket get PR failed: ${res.status}`);
 	const data = (await res.json()) as BitbucketCompactPR & { source?: BitbucketRevisionSide };
-	const activity = bitbucketActivity(data, getAuth("bitbucket")?.accountId);
+	const activity = bitbucketActivity(data, accountId);
 	if (!activity.state) throw new Error("Bitbucket PR state missing");
 	// Confirmed closure resolves queue attention even after a fork/commit disappears.
 	// Open review operations still require the verified full source OID below.
@@ -357,12 +337,30 @@ export interface BitbucketComment {
 	/** Absent when the provider did not supply a resolution object or explicit null. */
 	isResolved?: boolean;
 	authorId?: string | null;
+	authorAccountId?: string;
+	deleted?: boolean;
+	pending?: boolean;
 	id: number;
 	body: string;
 	author: string;
 	filePath: string | null;
 	lineNumber: number | null;
 	createdAt: string;
+}
+
+/** Resolve reply chains after collecting every page, including replies listed before their root. */
+export function bitbucketCommentRoot(
+	comment: BitbucketComment,
+	comments: Map<number, BitbucketComment>
+) {
+	let root: BitbucketComment | undefined = comment;
+	const visited = new Set<number>();
+	while (root?.parentId != null) {
+		if (visited.has(root.id)) return undefined;
+		visited.add(root.id);
+		root = comments.get(root.parentId);
+	}
+	return root;
 }
 
 /**
@@ -447,25 +445,28 @@ export function normalizeBitbucketDescription(description: string): string {
 export async function getBitbucketPRComments(
 	workspace: string,
 	repoSlug: string,
-	prId: number
+	prId: number,
+	maxPages = Number.POSITIVE_INFINITY
 ): Promise<BitbucketComment[]> {
 	const comments: BitbucketComment[] = [];
 	const pages = new Set<string>();
 	const ids = new Set<number>();
-	const repoUrl = new URL(`${BITBUCKET_API_BASE}/repositories/${workspace}/${repoSlug}/`);
-	let url: string | null =
-		`${BITBUCKET_API_BASE}/repositories/${workspace}/${repoSlug}/pullrequests/${prId}/comments?pagelen=100`;
+	const endpoint = new URL(
+		`${BITBUCKET_API_BASE}/repositories/${encodeURIComponent(workspace)}/${encodeURIComponent(repoSlug)}/pullrequests/${prId}/comments`
+	);
+	let url: string | null = `${endpoint}?pagelen=100`;
 
 	while (url) {
 		const parsed = new URL(url);
 		if (
-			parsed.origin !== repoUrl.origin ||
-			!parsed.pathname.startsWith(repoUrl.pathname) ||
+			parsed.origin !== endpoint.origin ||
+			parsed.pathname !== endpoint.pathname ||
 			parsed.username ||
 			parsed.password ||
-			pages.has(parsed.href)
+			pages.has(parsed.href) ||
+			pages.size >= maxPages
 		) {
-			throw new Error("Bitbucket comment pagination left the repository or repeated a page");
+			throw new Error("Unexpected Bitbucket comment pagination.");
 		}
 		pages.add(parsed.href);
 		const res = await atlassianFetch("bitbucket", url);
@@ -475,9 +476,15 @@ export async function getBitbucketPRComments(
 				id: number;
 				content?: { raw?: string } | null;
 				deleted?: boolean;
+				pending?: boolean;
 				parent?: { id: number } | null;
 				resolution?: object | null;
-				user?: { display_name?: string; nickname?: string; uuid?: string } | null;
+				user?: {
+					display_name?: string;
+					nickname?: string;
+					uuid?: string;
+					account_id?: string;
+				} | null;
 				created_on: string;
 				inline?: {
 					path?: string;
@@ -517,6 +524,9 @@ export async function getBitbucketPRComments(
 				body: c.deleted ? "[Deleted comment]" : (c.content?.raw ?? ""),
 				author: c.user?.display_name ?? c.user?.nickname ?? "Unknown",
 				authorId: c.user?.uuid || null,
+				authorAccountId: c.user?.account_id,
+				deleted: c.deleted,
+				pending: c.pending,
 				filePath: c.inline?.path ?? null,
 				lineNumber: isOutdated ? null : anchor,
 				diffSide: to != null ? "RIGHT" : from != null ? "LEFT" : null,

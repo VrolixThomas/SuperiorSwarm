@@ -35,6 +35,7 @@ import {
 	type WorkspaceReporter,
 	reconcileAgentSources,
 	resolveReporterAttention,
+	sessionSourceId,
 	workspaceReporter,
 	workspaceSourceId,
 } from "../activity-queue/agent-source";
@@ -60,6 +61,7 @@ import {
 	worktreeCleanupJobs,
 	worktrees,
 } from "../db/schema";
+import { activityQueueSources } from "../db/schema-activity-queue";
 import { reviewDrafts } from "../db/schema-ai-review";
 import {
 	addWorktreeForExistingBranch,
@@ -861,28 +863,33 @@ export async function setStatus(
 
 	if (ctx.kind === "xro") {
 		// Update the cross-repo orchestrator's own status column.
-		const xro = db
-			.select({ id: crossRepoOrchestrators.id })
-			.from(crossRepoOrchestrators)
-			.where(eq(crossRepoOrchestrators.id, ctx.xroId))
-			.get();
-		if (!xro) throw new NotFoundError(ctx.xroId);
+		db.transaction(
+			() => {
+				const xro = db
+					.select({ id: crossRepoOrchestrators.id })
+					.from(crossRepoOrchestrators)
+					.where(eq(crossRepoOrchestrators.id, ctx.xroId))
+					.get();
+				if (!xro) throw new NotFoundError(ctx.xroId);
 
-		db.update(crossRepoOrchestrators)
-			.set({
-				status: input.phase,
-				statusText: input.statusText ?? null,
-				needs: input.needs ?? null,
-				statusUpdatedAt: now,
-				updatedAt: now,
-			})
-			.where(eq(crossRepoOrchestrators.id, ctx.xroId))
-			.run();
+				db.update(crossRepoOrchestrators)
+					.set({
+						status: input.phase,
+						statusText: input.statusText ?? null,
+						needs: input.needs ?? null,
+						statusUpdatedAt: now,
+						updatedAt: now,
+					})
+					.where(eq(crossRepoOrchestrators.id, ctx.xroId))
+					.run();
 
-		const reporter = workspaceReporter(ctx.xroId, ctx.terminalId);
-		reconcileAgentSources({ workspaceId: ctx.xroId, reportedAt: now.getTime(), reporter });
-		if (reporter && input.phase === "working" && !input.needs?.trim())
-			resolveReporterAttention(reporter, now.getTime());
+				const reporter = workspaceReporter(ctx.xroId, ctx.terminalId);
+				reconcileAgentSources({ workspaceId: ctx.xroId, reportedAt: now.getTime(), reporter });
+				if (reporter && input.phase === "working" && !input.needs?.trim())
+					resolveReporterAttention(reporter, now.getTime());
+			},
+			{ behavior: "immediate" }
+		);
 
 		// Write the status event directly to the xro's events file.
 		// Emitting on per-project buses would produce one duplicate line per linked
@@ -940,6 +947,55 @@ export async function setStatus(
 	return { ok: true };
 }
 
+/** Legacy workspace-only completions can be superseded by a prompt in a sole,
+ * pre-existing chat. This evidence is only for retiring the old status. It never
+ * binds the report, grants reply capability, or answers an outstanding question.
+ */
+function soleContinuingChat(reporter: WorkspaceReporter, reportedAt: number): boolean {
+	const db = getDb();
+	const { workspaceId, terminalId, provider, providerSessionId } = reporter;
+	if (!providerSessionId) return false;
+	const terminals = db
+		.select({ id: terminalSessions.id })
+		.from(terminalSessions)
+		.where(eq(terminalSessions.workspaceId, workspaceId))
+		.limit(2)
+		.all();
+	if (terminals.length !== 1 || terminals[0]?.id !== terminalId) return false;
+	const sessions = db
+		.select()
+		.from(agentSessions)
+		.where(eq(agentSessions.workspaceId, workspaceId))
+		.limit(2)
+		.all();
+	const chat = sessions[0];
+	if (
+		sessions.length !== 1 ||
+		!chat ||
+		chat.terminalId !== terminalId ||
+		chat.provider !== provider ||
+		chat.providerSessionId !== providerSessionId ||
+		chat.createdAt.getTime() >= reportedAt
+	)
+		return false;
+	// Terminal and session rows may be replaced or removed. The Queue retains
+	// generation baselines after closure, including a tombstone for a replaced chat.
+	const sourceId = sessionSourceId(workspaceId, terminalId, provider, providerSessionId);
+	const prefix = `${JSON.stringify(["agent-session", workspaceId]).slice(0, -1)},`;
+	return !db
+		.select({ id: activityQueueSources.sourceId })
+		.from(activityQueueSources)
+		.where(
+			and(
+				eq(activityQueueSources.sourceType, "agent-session"),
+				ne(activityQueueSources.sourceId, sourceId),
+				sql`substr(${activityQueueSources.sourceId}, 1, length(${prefix})) = ${prefix}`
+			)
+		)
+		.limit(1)
+		.get();
+}
+
 /** Called only after a new prompt from the reporting session was validated.
  * Reading/opening a workspace and ordinary tool activity never enter this path.
  * Questions remain independent: continuing work is not a correlated answer.
@@ -947,69 +1003,70 @@ export async function setStatus(
 export function continueWorkspaceAfterPrompt(
 	workspaceId: string,
 	producedAt: number,
-	reporter: WorkspaceReporter,
-	_managed: boolean
+	reporter: WorkspaceReporter
 ): void {
 	const db = getDb();
-	const coordinator = db
-		.select()
-		.from(crossRepoOrchestrators)
-		.where(eq(crossRepoOrchestrators.id, workspaceId))
-		.get();
-	const workspace =
-		db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).get() ??
-		(coordinator
-			? { ...coordinator, currentPhase: coordinator.status, projectId: null }
-			: undefined);
-	const snapshot = getActivityQueueService().read(workspaceSourceId(workspaceId))?.snapshot as
-		| { reportedAt?: number; reporter?: WorkspaceReporter | null }
-		| undefined;
-	const owner = snapshot?.reporter;
-	const ownsReport = owner
-		? owner.terminalId === reporter.terminalId &&
-			owner.provider === reporter.provider &&
-			owner.providerSessionId === reporter.providerSessionId &&
-			owner.workspaceId === workspaceId
-		: false;
-	if (
-		!ownsReport ||
-		!workspace ||
-		!Number.isFinite(producedAt) ||
-		(workspace.currentPhase !== "done" &&
-			workspace.currentPhase !== "blocked" &&
-			!workspace.needs) ||
-		(workspace.statusUpdatedAt && workspace.statusUpdatedAt.getTime() > producedAt) ||
-		(typeof snapshot?.reportedAt === "number" && snapshot.reportedAt >= producedAt)
-	)
-		return;
 	const now = new Date();
-	if (coordinator) {
-		db.update(crossRepoOrchestrators)
-			.set({
-				status: "working",
-				statusText: null,
-				needs: null,
-				statusUpdatedAt: now,
-				updatedAt: now,
-			})
-			.where(eq(crossRepoOrchestrators.id, workspaceId))
-			.run();
-		reconcileAgentSources();
-		return;
-	}
-	db.update(workspaces)
-		.set({
-			currentPhase: "working",
-			statusText: null,
-			needs: null,
-			statusUpdatedAt: now,
-			updatedAt: now,
-		})
-		.where(eq(workspaces.id, workspaceId))
-		.run();
-	reconcileAgentSources();
-	if (workspace.projectId)
-		eventBus?.emit(workspace.projectId, {
+	const projectId = db.transaction(
+		() => {
+			const coordinator = db
+				.select()
+				.from(crossRepoOrchestrators)
+				.where(eq(crossRepoOrchestrators.id, workspaceId))
+				.get();
+			const workspace =
+				db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).get() ??
+				(coordinator
+					? { ...coordinator, currentPhase: coordinator.status, projectId: null }
+					: undefined);
+			const snapshot = getActivityQueueService().read(workspaceSourceId(workspaceId))?.snapshot as
+				| { reportedAt?: number; reporter?: WorkspaceReporter | null }
+				| undefined;
+			const owner = snapshot?.reporter;
+			const ownsReport = owner
+				? owner.terminalId === reporter.terminalId &&
+					owner.provider === reporter.provider &&
+					owner.providerSessionId === reporter.providerSessionId &&
+					owner.workspaceId === workspaceId
+				: false;
+			if (
+				!workspace ||
+				!Number.isFinite(producedAt) ||
+				(workspace.currentPhase !== "done" &&
+					workspace.currentPhase !== "blocked" &&
+					!workspace.needs) ||
+				(workspace.statusUpdatedAt && workspace.statusUpdatedAt.getTime() > producedAt) ||
+				(typeof snapshot?.reportedAt === "number" && snapshot.reportedAt >= producedAt)
+			)
+				return;
+			if (
+				!ownsReport &&
+				(owner ||
+					workspace.currentPhase !== "done" ||
+					workspace.needs?.trim() ||
+					typeof snapshot?.reportedAt !== "number" ||
+					!soleContinuingChat(reporter, snapshot.reportedAt))
+			)
+				return;
+			const fields = { statusText: null, needs: null, statusUpdatedAt: now, updatedAt: now };
+			if (coordinator) {
+				db.update(crossRepoOrchestrators)
+					.set({ ...fields, status: "working" })
+					.where(eq(crossRepoOrchestrators.id, workspaceId))
+					.run();
+			} else {
+				db.update(workspaces)
+					.set({ ...fields, currentPhase: "working" })
+					.where(eq(workspaces.id, workspaceId))
+					.run();
+			}
+			reconcileAgentSources();
+			return workspace.projectId;
+		},
+		{ behavior: "immediate" }
+	);
+	if (projectId)
+		eventBus?.emit(projectId, {
 			event: "status",
 			workspaceId,
 			phase: "working",
