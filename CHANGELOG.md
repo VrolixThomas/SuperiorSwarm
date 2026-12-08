@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.24.1 (2026-12-08)
+
+### What's New
+
+SuperiorSwarm keeps chat activity in sync more reliably and restores missing pull request review requests and feedback in the activity queue. Terminal scrolling now handles small mouse-wheel movements and Mac trackpad distance more consistently in fullscreen terminal apps. The macOS keep-awake helper starts more reliably after administrator approval and provides clearer messages when activation fails or is canceled.
+
+### Changes
+
+- fix(queue): reconcile chat activity and restore PR reviews and feedback (#165)
+- Fix/macos keep awake privileged launch (#166)
+- Fix/codex low delta application scroll (#167)
+
 ## v0.24.0 (2026-11-23)
 
 ### What's New
