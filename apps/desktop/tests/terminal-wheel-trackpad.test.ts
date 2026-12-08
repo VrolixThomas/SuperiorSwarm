@@ -44,10 +44,10 @@ function fixture() {
 			defaultPrevented: false,
 			cancelable: true,
 			stopped: false,
-			preventDefault() {
+			preventDefault(this: { defaultPrevented: boolean }) {
 				this.defaultPrevented = true;
 			},
-			stopImmediatePropagation() {
+			stopImmediatePropagation(this: { stopped: boolean }) {
 				this.stopped = true;
 			},
 			...extra,
