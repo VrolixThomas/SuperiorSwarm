@@ -4,6 +4,10 @@ User-requested strict TDD, derived from the reported fullscreen Codex failure.
 Baseline: `17a316bf`. xterm 6.0.0, Electron 40.8.5, Chromium 144.0.7559.236,
 Bun 1.3.9 on macOS. No physical device or live Codex session was driven.
 
+The user subsequently confirmed a Mac trackpad. See the
+[trackpad candidate and outstanding validation](mac-trackpad-scroll.md); the
+discrete-wheel behavior documented below is historical.
+
 ## December 8 recording review — scroll-feel acceptance still open
 
 The user reported that Codex scrolling still feels uneven and less intuitive
