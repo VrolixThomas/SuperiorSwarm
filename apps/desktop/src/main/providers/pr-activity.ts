@@ -14,6 +14,29 @@ export interface PRActivityFacts {
 	commentToken?: string;
 }
 
+/** Facts needed to project this viewer's open PR. Authored feedback is independent of reviewer metadata. */
+export function hasPRQueueFacts(facts?: PRActivityFacts): boolean {
+	if (!facts?.accountId || !facts.state) return false;
+	if (facts.state !== "open") return true;
+	return Boolean(
+		facts.headSha &&
+			facts.authorAccountId &&
+			(facts.authorAccountId === facts.accountId ||
+				(facts.isDraft !== undefined && facts.reviewRequested !== undefined))
+	);
+}
+
+/** Bitbucket listing and detail endpoints can represent the same observed head at different lengths. */
+export function isExpandedPRHead(full?: string | null, abbreviated?: string | null): boolean {
+	return Boolean(
+		full &&
+			abbreviated &&
+			/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(full) &&
+			/^[a-f0-9]{7,39}$/i.test(abbreviated) &&
+			full.toLowerCase().startsWith(abbreviated.toLowerCase())
+	);
+}
+
 export function prIdentity(provider: string, owner: string, repo: string, number: number): string {
 	return `${provider}:${owner}/${repo}#${number}`;
 }
@@ -138,7 +161,12 @@ export function bitbucketActivity(
 			if (raw.reviewers.every((r) => r.account_id)) facts.reviewRequested = false;
 		} else if (raw.participants?.every((p) => p.user?.account_id)) {
 			const participant = raw.participants.find((p) => p.user?.account_id === accountId);
-			if (!participant || participant.state === null || participant.state === "")
+			if (
+				!participant ||
+				participant.state === null ||
+				participant.state === "" ||
+				(participant.state === undefined && typeof participant.approved === "boolean")
+			)
 				facts.reviewRequested = participant?.approved !== true;
 			else if (
 				participant.state === "approved" ||

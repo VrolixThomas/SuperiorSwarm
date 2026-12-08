@@ -37,6 +37,7 @@ export interface GitHubComment {
 // ── Raw API node types ────────────────────────────────────────────────────────
 
 interface RawSearchIssueNode {
+	user?: { id?: number };
 	id: number;
 	number: number;
 	title: string;
@@ -388,6 +389,7 @@ export async function getMyPRs(): Promise<GitHubPR[]> {
 		nodes.push({ node, role: "author" });
 	}
 
+	const requested = new Set([...reviewRequestedNodes, ...teamNodes.flat()].map((node) => node.id));
 	const allReviewerNodes = [...reviewRequestedNodes, ...reviewedByNodes, ...teamNodes.flat()];
 	for (const node of allReviewerNodes) {
 		if (!seen.has(node.id)) {
@@ -400,9 +402,16 @@ export async function getMyPRs(): Promise<GitHubPR[]> {
 	return nodes.map(({ node, role }) => {
 		const raw = compact.get(`${node.repository_url}#${node.number}`);
 		const pr = mapPRNode(node, role, raw?.headRefName ?? "unknown");
-		pr.activity = raw
-			? { ...githubActivity(raw, identity.login, identity.teams), accountId }
-			: { accountId };
+		// The search result itself proves authorship and direct/team request membership.
+		// Prefer any newer, explicit answer from GraphQL to the search index.
+		pr.activity = {
+			accountId,
+			state: node.state,
+			isDraft: node.draft,
+			...(node.user?.id ? { authorAccountId: String(node.user.id) } : {}),
+			...(requested.has(node.id) ? { reviewRequested: true, viewerIsReviewer: true } : {}),
+			...(raw ? githubActivity(raw, identity.login, identity.teams) : {}),
+		};
 		return pr;
 	});
 }

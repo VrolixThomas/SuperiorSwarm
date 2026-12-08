@@ -13,5 +13,12 @@ export function getGitProvider(name: string): GitProvider {
 }
 
 export function getConnectedGitProviders(): GitProvider[] {
-	return [...gitProviders.values()].filter((p) => p.isConnected());
+	return [...gitProviders.values()].filter((provider) => {
+		try {
+			return provider.isConnected();
+		} catch (error) {
+			console.error(`[pr-poller] ${provider.name} connection unavailable:`, error);
+			return false;
+		}
+	});
 }

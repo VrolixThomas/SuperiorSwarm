@@ -1,12 +1,12 @@
 import { eq } from "drizzle-orm";
 import type { ReviewSnapshotRevision } from "../../shared/review-snapshot-types";
-import { getWorkspaceCwdOrThrow } from "../agent-launch/workspace-cwd-lookup";
 import { getValidToken } from "../atlassian/auth";
 import { getBitbucketPRDetails } from "../atlassian/bitbucket";
 import { getDb } from "../db";
 import { workspaces } from "../db/schema";
 import { githubFetch } from "../github/auth";
 import { ReviewRevisionAcquisition } from "./revision-acquisition";
+import { getReviewSnapshotRoot } from "./workspace-root";
 
 export async function getReviewRevisionAuthorization(
 	remote: string,
@@ -62,7 +62,7 @@ export const reviewRevisionAcquisition = new ReviewRevisionAcquisition({
 			ws.prIdentifier !== `${review.owner}/${review.repo}#${review.number}`
 		)
 			throw new Error("Review workspace/provider/PR identity mismatch");
-		return getWorkspaceCwdOrThrow(input.workspaceId);
+		return getReviewSnapshotRoot(input.workspaceId);
 	},
 	resolveSources: resolveReviewRevisionSources,
 });

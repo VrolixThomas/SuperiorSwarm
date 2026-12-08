@@ -657,8 +657,25 @@ test("Queue IPC rejects missing identity and invalid intent without inserting ro
 describe("owned reading-path terminal attachment", () => {
 	function owned() {
 		const ws = workspace();
+		const cwd = directory("review-checkout");
+		db.insert(schema.worktrees)
+			.values({
+				id: "review-wt",
+				projectId: `project-${ws.id}`,
+				path: cwd,
+				branch: "pr",
+				baseBranch: "main",
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
 		db.update(schema.workspaces)
-			.set({ type: "review", prProvider: "github", prIdentifier: "owner/repo#1" })
+			.set({
+				type: "review",
+				worktreeId: "review-wt",
+				prProvider: "github",
+				prIdentifier: "owner/repo#1",
+			})
 			.where(eq(schema.workspaces.id, ws.id))
 			.run();
 		const store = new ReviewPathStorage(db);
@@ -676,8 +693,8 @@ describe("owned reading-path terminal attachment", () => {
 		);
 		const id = `review-path:${run.id}:${run.version}`;
 		store.attachTerminal(run, id);
-		ensureTerminalSessionRow({ id, workspaceId: ws.id, cwd: ws.repoPath });
-		return { ws, store, run, id };
+		ensureTerminalSessionRow({ id, workspaceId: ws.id, cwd });
+		return { ws, store, run, id, cwd };
 	}
 	function failed(result: unknown, code: string) {
 		expect(result).toMatchObject({ error: { code } });
@@ -685,6 +702,15 @@ describe("owned reading-path terminal attachment", () => {
 		expect(attached).toEqual([]);
 		expect(writes).toEqual([]);
 	}
+	test("an owned run cannot attach a shell after its checkout is unlinked", async () => {
+		const { ws, id } = owned();
+		db.update(schema.workspaces)
+			.set({ worktreeId: null })
+			.where(eq(schema.workspaces.id, ws.id))
+			.run();
+		live = true;
+		failed(await create(id, ws.id), "REVIEW_WORKSPACE_NOT_PREPARED");
+	});
 	test("missing owned PTY never recreates a shell from a durable descriptor", async () => {
 		const { ws, id } = owned();
 		inventoryMissing = true;
@@ -699,21 +725,21 @@ describe("owned reading-path terminal attachment", () => {
 		failed(await create(id, ws.id), "REVIEW_TERMINAL_UNAVAILABLE");
 	});
 	test("strict daemon inventory attaches an owned PTY even if local cache missed it", async () => {
-		const { ws, id } = owned();
+		const { ws, id, cwd } = owned();
 		expect(await create(id, ws.id)).toEqual({ wasAttached: true });
-		expect(attached).toEqual([{ id, cwd: ws.repoPath }]);
+		expect(attached).toEqual([{ id, cwd }]);
 		expect(created).toEqual([]);
 		expect(writes).toEqual([]);
 	});
 	test.each([false, true])(
 		"Queue attaches owned review PTY without replacing it (cached=%s)",
 		async (cached) => {
-			const { ws, id } = owned();
+			const { ws, id, cwd } = owned();
 			live = cached;
 			expect(
 				await handler("terminal:create")(event, id, ws.repoPath, ws.id, "attach-existing-only")
 			).toEqual({ wasAttached: true });
-			expect(attached).toEqual([{ id, cwd: ws.repoPath, intent: "attach-existing-only" }]);
+			expect(attached).toEqual([{ id, cwd, intent: "attach-existing-only" }]);
 			expect(created).toEqual([]);
 			expect(writes).toEqual([]);
 		}
@@ -754,7 +780,7 @@ describe("owned reading-path terminal attachment", () => {
 		"non-review workspace",
 	]) {
 		test(`rejects durable ownership mismatch: ${mismatch}`, async () => {
-			const { ws, id, store, run } = owned();
+			const { ws, id, store, run, cwd } = owned();
 			let requested = id;
 			if (mismatch === "unknown run") requested = "review-path:unknown:1";
 			if (mismatch === "version") requested = `review-path:${run.id}:2`;
@@ -774,8 +800,7 @@ describe("owned reading-path terminal attachment", () => {
 				db.update(schema.workspaces).set({ prIdentifier: "owner/other#1" }).run();
 			if (mismatch === "non-review workspace")
 				db.update(schema.workspaces).set({ type: "branch" }).run();
-			if (requested !== id)
-				ensureTerminalSessionRow({ id: requested, workspaceId: ws.id, cwd: ws.repoPath });
+			if (requested !== id) ensureTerminalSessionRow({ id: requested, workspaceId: ws.id, cwd });
 			live = true;
 			failed(await create(requested, ws.id), "REVIEW_TERMINAL_OWNERSHIP_MISMATCH");
 		});

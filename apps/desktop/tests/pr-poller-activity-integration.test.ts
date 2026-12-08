@@ -9,7 +9,7 @@ import {
 	refreshNow,
 } from "../src/main/ai-review/pr-poller";
 import { getDb } from "../src/main/db";
-import { reviewDrafts, trackedPrs } from "../src/main/db/schema";
+import { githubAuth, reviewDrafts, trackedPrs } from "../src/main/db/schema";
 import { activityQueueSources } from "../src/main/db/schema-activity-queue";
 import { registerGitProvider } from "../src/main/providers/git-provider";
 import type { GitProvider, NormalizedPR, PRState } from "../src/main/providers/types";
@@ -21,6 +21,8 @@ test("real poll persists baseline, coalesces, preserves unknown head, confirms d
 	db.delete(activityQueueSources).run();
 	db.delete(reviewDrafts).run();
 	const queue = new ActivityQueueService();
+	db.insert(githubAuth).values({ id: "github", accountId: "viewer", accessToken: "fixture" }).run();
+	const accounts = { accountId: "viewer", authorAccountId: "author" };
 	let now = 1_000_000;
 	const clock = spyOn(Date, "now").mockImplementation(() => now);
 	let connected = true;
@@ -39,9 +41,9 @@ test("real poll persists baseline, coalesces, preserves unknown head, confirms d
 		targetBranch: "main",
 		role: "reviewer",
 		headCommitSha: "a",
-		activity: { state: "open", headSha: "a", isDraft: false, reviewRequested: true },
+		activity: { ...accounts, state: "open", headSha: "a", isDraft: false, reviewRequested: true },
 	}));
-	let state: PRState = { state: "open", headSha: "", activity: { state: "open" } };
+	let state: PRState = { state: "open", headSha: "", activity: { ...accounts, state: "open" } };
 	const events: string[] = [];
 	onNewPRDetected((pr) => events.push(`new:${pr.identifier}`));
 	onPRClosedDetected((pr) => events.push(`closed:${pr.identifier}`));
@@ -73,7 +75,7 @@ test("real poll persists baseline, coalesces, preserves unknown head, confirms d
 		listed = listed.map((pr) => ({
 			...pr,
 			headCommitSha: "",
-			activity: { state: "open" as const },
+			activity: { ...accounts, state: "open" as const },
 		}));
 		now++;
 		await refreshNow();
@@ -82,7 +84,13 @@ test("real poll persists baseline, coalesces, preserves unknown head, confirms d
 		listed = listed.map((pr) => ({
 			...pr,
 			headCommitSha: "b",
-			activity: { state: "open" as const, headSha: "b", isDraft: false, reviewRequested: true },
+			activity: {
+				...accounts,
+				state: "open" as const,
+				headSha: "b",
+				isDraft: false,
+				reviewRequested: true,
+			},
 		}));
 		now++;
 		await refreshNow();
@@ -101,7 +109,7 @@ test("real poll persists baseline, coalesces, preserves unknown head, confirms d
 		expect(getCachedPRs().every((pr) => pr.state === "open")).toBe(true);
 		expect(queue.list().totalPending).toBe(2);
 		failState = false;
-		state = { state: "merged", headSha: "b", activity: { state: "merged" } };
+		state = { state: "merged", headSha: "b", activity: { ...accounts, state: "merged" } };
 		now += 60_000;
 		await refreshNow();
 		expect(queue.list().totalPending).toBe(0);
@@ -126,14 +134,19 @@ test("real poll persists baseline, coalesces, preserves unknown head, confirms d
 		state = {
 			state: "open",
 			headSha: "current-sha",
-			activity: { state: "open", isDraft: false, reviewRequested: false },
+			activity: { ...accounts, state: "open", isDraft: false, reviewRequested: false },
 		};
 		now++;
 		await refreshNow();
-		expect(queue.list().items[0]?.summary).toBe("Review draft ready");
+		expect(getCachedPRs().find((pr) => pr.identifier === "o/unlisted#3")?.headCommitSha).toBe(
+			"current-sha"
+		);
+		// A local draft alone does not establish that the current viewer was asked to review.
+		expect(queue.list().items).toEqual([]);
 		expect(db.select().from(reviewDrafts).get()?.commitSha).toBe("reviewed-sha");
 	} finally {
 		connected = false;
+		db.delete(githubAuth).run();
 		clock.mockRestore();
 		onNewPRDetected(() => {});
 		onPRClosedDetected(() => {});

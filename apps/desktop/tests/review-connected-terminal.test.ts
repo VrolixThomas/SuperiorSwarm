@@ -37,6 +37,12 @@ test("a lazy agent launch updates the active workspace cwd without opening its t
 		repoPath: "/project",
 	};
 	useTabStore.getState().activateReviewWorkspace("lazy-review", "/project", prCtx);
+	const tabIds = () =>
+		useTabStore
+			.getState()
+			.getTabsByWorkspace("lazy-review")
+			.map((tab) => tab.id);
+	const beforeLaunch = tabIds();
 	useReviewModeStore.setState({ view: "changes", drawerOpen: false });
 	await attachReadingPathTerminal(
 		"lazy-review",
@@ -51,7 +57,7 @@ test("a lazy agent launch updates the active workspace cwd without opening its t
 	expect(useReviewModeStore.getState().active?.prCtx.repoPath).toBe("/isolated");
 	expect(useReviewModeStore.getState().view).toBe("changes");
 	expect(useReviewModeStore.getState().drawerOpen).toBe(false);
-	expect(useTabStore.getState().getTabsByWorkspace("lazy-review")).toEqual([]);
+	expect(tabIds()).toEqual(beforeLaunch);
 });
 
 test("reject descriptors from another workspace and do not register failed attachments", async () => {

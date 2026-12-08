@@ -11,6 +11,7 @@ import type {
 import { getDb } from "../db";
 import { activityQueueSnoozes, activityQueueSources } from "../db/schema-activity-queue";
 import { getProjectHookQueueErrors } from "./hook-source";
+import { getPRPollErrors } from "./pr-poll-status";
 import { getActivityQueueService } from "./service";
 import {
 	MAX_WORKSPACE_SNOOZE_MS,
@@ -93,6 +94,7 @@ export async function listQueueView(
 		sourceErrors: [
 			...workspace.sourceErrors,
 			...getProjectHookQueueErrors(),
+			...getPRPollErrors(),
 			...items.flatMap((item) => {
 				const source = sources.read(item.id);
 				return source?.error

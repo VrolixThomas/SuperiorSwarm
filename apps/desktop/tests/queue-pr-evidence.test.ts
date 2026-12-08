@@ -40,19 +40,28 @@ for (const patch of [
 	test(`ineligible ${JSON.stringify(patch)}`, () =>
 		expect(evaluateQueuePRReview({ ...evidence, ...patch }).eligible).toBe(false));
 const event = { id: "one", authorId: "other", author: "Other", body: "Please address this", at: 1 };
-test("feedback silently baselines and suppresses self/duplicates", () => {
-	const first = classifyPRFeedback(undefined, [event], "me", false);
-	expect(first.pending).toEqual([]);
-	const next = classifyPRFeedback(
-		first,
-		[event, { ...event, id: "self", authorId: "me" }, { ...event, id: "two" }],
+test("first observation includes open external feedback once and excludes self and resolved items", () => {
+	const first = classifyPRFeedback(
+		undefined,
+		[
+			event,
+			event,
+			{ ...event, id: "resolved", resolved: true },
+			{ ...event, id: "self", authorId: "me" },
+		],
 		"me",
 		false
 	);
-	expect(next.pending.map((e) => e.id)).toEqual(["two"]);
-	expect(
-		classifyPRFeedback(next, [event, { ...event, id: "two" }], "me", false).pending
-	).toHaveLength(1);
+	expect(first.pending).toEqual([event]);
+	const next = classifyPRFeedback(first, [event, { ...event, id: "two" }], "me", false);
+	expect(next.pending.map((e) => e.id)).toEqual(["one", "two"]);
+});
+test("upgrade recovers silently baselined items while honoring historical Done receipts", () => {
+	const old = { version: 1 as const, seen: ["one"], pending: [], resolved: [] };
+	expect(classifyPRFeedback(old, [event], "me", false, false).pending).toEqual([event]);
+	const dismissed = classifyPRFeedback(old, [event], "me", false, true);
+	expect(dismissed.pending).toEqual([]);
+	expect(classifyPRFeedback(dismissed, [event], "me", false).pending).toEqual([]);
 });
 test("Done and resolution retire only their feedback, new events return", () => {
 	const baseline = classifyPRFeedback(undefined, [], "me", false);

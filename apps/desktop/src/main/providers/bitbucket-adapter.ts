@@ -8,6 +8,7 @@ import { atlassianFetch, getAuth } from "../atlassian/auth";
 import {
 	type BitbucketComment,
 	type BitbucketPullRequest,
+	bitbucketCommentRoot,
 	createPRComment,
 	getBitbucketPRComments,
 	getBitbucketPRDetails,
@@ -92,16 +93,7 @@ function groupBitbucketComments(comments: BitbucketComment[]) {
 		createdAt: comment.createdAt,
 	});
 	for (const comment of comments) {
-		let root: BitbucketComment | undefined = comment;
-		const visited = new Set<number>();
-		while (root?.parentId != null) {
-			if (visited.has(root.id)) {
-				root = undefined;
-				break;
-			}
-			visited.add(root.id);
-			root = byId.get(root.parentId);
-		}
+		const root = bitbucketCommentRoot(comment, byId);
 		if (!root?.filePath) {
 			// Orphans/cycles have no proved thread anchor. Keep their text in the conversation.
 			conversationComments.push(asComment(comment));
@@ -232,8 +224,13 @@ export class BitbucketAdapter implements GitProvider {
 		return getAuth("bitbucket") !== null;
 	}
 
-	async getMyPRs(): Promise<NormalizedPR[]> {
-		const [authored, reviewing] = await Promise.all([getMyPullRequests(), getReviewRequests()]);
+	async getMyPRs(
+		onFailure?: (owner: string, repo: string, error: unknown) => void
+	): Promise<NormalizedPR[]> {
+		const [authored, reviewing] = await Promise.all([
+			getMyPullRequests(onFailure),
+			getReviewRequests(onFailure),
+		]);
 		if (
 			[...authored, ...reviewing].some(
 				(pr) => !["OPEN", "CLOSED", "MERGED", "DECLINED", "SUPERSEDED"].includes(pr.state)

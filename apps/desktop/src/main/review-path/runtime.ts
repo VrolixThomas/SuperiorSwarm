@@ -17,6 +17,7 @@ import { ensureTerminalSessionRow } from "../db/session-persistence";
 import { getGitProvider } from "../providers/git-provider";
 import { reviewRevisionAcquisition } from "../review-explanation/acquisition-service";
 import { requireLocalCommit } from "../review-explanation/git-reader";
+import { getReviewSnapshotRoot } from "../review-explanation/workspace-root";
 import { getTaskRegistry } from "../services/task-registry-handle";
 import { getDaemonClient } from "../terminal/daemon-instance";
 import {
@@ -62,7 +63,7 @@ export function getReviewPathRuntime(store: RuntimeStorage): ReviewPathRuntimePo
 				workspace.prIdentifier !== identifier
 			)
 				throw new Error("Reading-path identity does not match the review workspace");
-			let cwd = getWorkspaceCwdOrThrow(workspace.id);
+			let cwd: string;
 			let details: GitHubPRDetails | undefined;
 			let mergeBaseOid: string | null = null;
 			// Never reset a live review worktree or silently substitute its mutable HEAD.
@@ -75,8 +76,11 @@ export function getReviewPathRuntime(store: RuntimeStorage): ReviewPathRuntimePo
 			}, 25);
 			try {
 				let headMissing = false;
+				const objectRoot = workspace.worktreeId
+					? getWorkspaceCwdOrThrow(workspace.id)
+					: getReviewSnapshotRoot(workspace.id);
 				try {
-					await requireLocalCommit(cwd, run.identity.headSha, controller.signal);
+					await requireLocalCommit(objectRoot, run.identity.headSha, controller.signal);
 				} catch (error) {
 					if (controller.signal.aborted) throw error;
 					headMissing = true;
@@ -141,9 +145,8 @@ export function getReviewPathRuntime(store: RuntimeStorage): ReviewPathRuntimePo
 						.get();
 					if (prepared.workspaceId !== workspace.id || !linked?.worktreeId)
 						throw new Error("Reading-path agent requires an isolated review worktree");
-					cwd = getWorkspaceCwdOrThrow(workspace.id);
-					await requireLocalCommit(cwd, run.identity.headSha, controller.signal);
 				}
+				cwd = getWorkspaceCwdOrThrow(workspace.id);
 				if (details.baseCommitOid) {
 					store.reportRunPhase?.(run, "fetching", "Checking exact PR revisions");
 					// Acquisition only uses the network for missing objects, including a missing base.
@@ -163,7 +166,8 @@ export function getReviewPathRuntime(store: RuntimeStorage): ReviewPathRuntimePo
 						(progress) => store.reportRunFetchProgress?.(run, progress)
 					);
 				}
-				if (headMissing) await requireLocalCommit(cwd, run.identity.headSha, controller.signal);
+				if (headMissing || !workspace.worktreeId || cwd !== objectRoot)
+					await requireLocalCommit(cwd, run.identity.headSha, controller.signal);
 				if (details.baseCommitOid)
 					mergeBaseOid = await resolveReviewMergeBase(
 						cwd,

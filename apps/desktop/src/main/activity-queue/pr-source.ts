@@ -3,10 +3,16 @@ import type { ActivityQueueItem, ExternalQueueItem } from "../../shared/activity
 import type { CachedPR } from "../../shared/review-types";
 import { getDb } from "../db";
 import { projects, reviewDrafts, workspaces } from "../db/schema";
-import { type PRActivityFacts, prIdentity } from "../providers/pr-activity";
+import {
+	type PRActivityFacts,
+	hasPRQueueFacts,
+	isExpandedPRHead,
+	prIdentity,
+} from "../providers/pr-activity";
 import { classifyPR, readPRSnapshot } from "./pr-classification";
 import { type PRFeedbackSnapshot, classifyPRFeedback } from "./pr-feedback";
 import { fetchPRFeedback } from "./pr-feedback-fetch";
+import type { PRPollStatus } from "./pr-poll-status";
 import { currentPRScope } from "./pr-scope";
 import { type ActivityQueueService, getActivityQueueService } from "./service";
 
@@ -119,7 +125,8 @@ export function observePRPoll(
 export async function observeScopedPRPoll(
 	prs: CachedPR[],
 	observations: Map<string, PRActivityFacts>,
-	errors: Map<string, string>
+	errors: Map<string, string>,
+	statuses?: Map<CachedPR["provider"], PRPollStatus>
 ) {
 	const queue = getActivityQueueService();
 	const names = new Map(
@@ -129,15 +136,30 @@ export async function observeScopedPRPoll(
 			.all()
 			.map((p) => [p.id, p.name])
 	);
+	// Reviewer projection is local. Publish it before waiting on any paginated
+	// feedback reads, even when the provider lists all authored PRs first.
+	const authored: CachedPR[] = [];
+	const other: CachedPR[] = [];
 	for (const pr of prs) {
-		const scope = currentPRScope(pr.provider);
-		if (!scope) continue;
-		const sourceId = `pr:${JSON.stringify([pr.provider, scope.host, scope.accountId, pr.repoOwner, pr.repoName, pr.number])}`;
+		const facts = observations.get(prIdentity(pr.provider, pr.repoOwner, pr.repoName, pr.number));
+		if (facts?.authorAccountId && facts.authorAccountId === facts.accountId) authored.push(pr);
+		else other.push(pr);
+	}
+	for (const pr of [...other, ...authored]) {
 		const key = prIdentity(pr.provider, pr.repoOwner, pr.repoName, pr.number);
 		const facts = observations.get(key);
+		// An unchanged cached row can be waiting its turn for a detail check.
+		// Only a failed check/listing is evidence of an unavailable source.
+		if (!facts && (pr.state !== "open" || !errors.has(key))) continue;
+		const scope = currentPRScope(pr.provider);
+		const status = statuses?.get(pr.provider);
+		if (!scope || (statuses && status?.accountId !== scope.accountId)) continue;
+		const sourceId = `pr:${JSON.stringify([pr.provider, scope.host, scope.accountId, pr.repoOwner, pr.repoName, pr.number])}`;
 		const previous = queue.read(sourceId);
 		const now = Date.now();
 		if (!facts || facts.accountId !== scope.accountId || errors.has(key)) {
+			if (!status?.listingError && errors.has(key))
+				status?.projectionErrors.add("PR detail confirmation failed.");
 			if (previous)
 				queue.markUnavailable(
 					sourceId,
@@ -149,13 +171,8 @@ export async function observeScopedPRPoll(
 			queue.resolve(sourceId, now);
 			continue;
 		}
-		if (
-			facts.state !== "open" ||
-			!facts.headSha ||
-			facts.isDraft === undefined ||
-			!facts.authorAccountId ||
-			facts.reviewRequested === undefined
-		) {
+		if (!hasPRQueueFacts(facts)) {
+			status?.projectionErrors.add("PR review metadata is incomplete.");
 			if (previous) queue.markUnavailable(sourceId, "PR review metadata is incomplete.");
 			continue;
 		}
@@ -175,12 +192,14 @@ export async function observeScopedPRPoll(
 			if (facts.authorAccountId === scope.accountId) {
 				const events = await fetchPRFeedback(pr.provider, pr.repoOwner, pr.repoName, pr.number);
 				if (currentPRScope(pr.provider)?.accountId !== scope.accountId) continue;
-				const old = readPRFeedbackSnapshot(previous?.snapshot);
+				const latest = queue.read(sourceId);
+				const old = readPRFeedbackSnapshot(latest?.snapshot);
 				const snapshot = classifyPRFeedback(
 					old,
 					events,
 					scope.accountId,
-					!!previous && previous.acknowledgedRevision === previous.revision
+					!!latest && latest.acknowledgedRevision === latest.revision,
+					latest?.acknowledgedRevision != null
 				);
 				// Keep the occurrence stable after Done until genuinely new feedback arrives.
 				const newIds = snapshot.pending.map((e) => e.id).sort();
@@ -195,10 +214,11 @@ export async function observeScopedPRPoll(
 						? {
 								kind,
 								title: pr.title,
-								summary: `${snapshot.pending.length} new feedback item${snapshot.pending.length === 1 ? "" : "s"} on your PR`,
+								summary: `${snapshot.pending.length} feedback item${snapshot.pending.length === 1 ? "" : "s"} on your PR`,
 								projectId: pr.projectId || undefined,
 								projectName: names.get(pr.projectId),
-								occurredAt: Math.max(...snapshot.pending.map((e) => e.at), now),
+								occurredAt:
+									snapshot.pending.reduce((latestAt, e) => Math.max(latestAt, e.at), 0) || now,
 								reasons: snapshot.pending.map((e) => ({
 									code: e.id,
 									label: `${e.author}: ${e.body.slice(0, 1200)}`,
@@ -209,6 +229,10 @@ export async function observeScopedPRPoll(
 				});
 			} else {
 				const old = readPRSnapshot(previous?.snapshot);
+				if (old && pr.provider === "bitbucket" && isExpandedPRHead(facts.headSha, old.headSha)) {
+					if (old.handledHeadSha === old.headSha) old.handledHeadSha = facts.headSha;
+					old.headSha = facts.headSha;
+				}
 				if (facts.reviewRequested !== true && facts.viewerIsReviewer === undefined && previous) {
 					queue.markUnavailable(
 						sourceId,
@@ -228,7 +252,7 @@ export async function observeScopedPRPoll(
 				const confirmedBitbucketReview =
 					pr.provider === "bitbucket" &&
 					!headChanged &&
-					!!old?.viewerReviewToken &&
+					(old?.reviewRequested === true || !!old?.viewerReviewToken) &&
 					!!facts.viewerReviewToken &&
 					facts.viewerReviewToken !== old.viewerReviewToken &&
 					["approved", "changes_requested"].includes(facts.viewerReviewState ?? "");
@@ -237,11 +261,12 @@ export async function observeScopedPRPoll(
 					facts.viewerReviewHead === facts.headSha ||
 					result.snapshot.handledHeadSha === facts.headSha;
 				const needsReview =
-					facts.reviewRequested === true ||
-					(facts.viewerIsReviewer === true &&
-						!reviewedCurrent &&
-						!!old &&
-						result.snapshot.updates.includes("head"));
+					facts.isDraft === false &&
+					(facts.reviewRequested === true ||
+						(facts.viewerIsReviewer === true &&
+							!reviewedCurrent &&
+							!!old &&
+							result.snapshot.updates.includes("head")));
 
 				queue.observe({
 					sourceId,
@@ -266,6 +291,7 @@ export async function observeScopedPRPoll(
 				});
 			}
 		} catch {
+			status?.projectionErrors.add("PR feedback could not be refreshed completely.");
 			if (previous)
 				queue.markUnavailable(
 					sourceId,
@@ -278,7 +304,9 @@ function readPRFeedbackSnapshot(value: unknown): PRFeedbackSnapshot | undefined 
 	if (!value || typeof value !== "object") return;
 	const v = value as Partial<PRFeedbackSnapshot>;
 	if (
-		v.version !== 1 ||
+		(v.version !== 1 && v.version !== 2) ||
+		(v.resolved !== undefined &&
+			(!Array.isArray(v.resolved) || !v.resolved.every((x) => typeof x === "string"))) ||
 		!Array.isArray(v.seen) ||
 		!v.seen.every((x) => typeof x === "string") ||
 		!Array.isArray(v.pending) ||

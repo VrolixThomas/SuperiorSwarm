@@ -19,6 +19,7 @@ test("production GitHub adapter reuses compact batches and distinguishes request
 		state: "open",
 		draft: false,
 		comments: 0,
+		user: { id: 20 + i },
 		repository_url: `https://api.github.com/repos/o/r${i}`,
 	}));
 	let graphCalls = 0;
@@ -31,7 +32,11 @@ test("production GitHub adapter reuses compact batches and distinguishes request
 				if (url.includes("/user/teams")) return Response.json([]);
 				if (url.includes("/search/issues"))
 					return Response.json({
-						items: decodeURIComponent(url).includes("reviewed-by:") ? nodes : [],
+						items: decodeURIComponent(url).includes("reviewed-by:")
+							? nodes
+							: decodeURIComponent(url).includes("review-requested:")
+								? nodes.slice(0, 1)
+								: [],
 					});
 				if (url.endsWith("/graphql")) {
 					graphCalls++;
@@ -82,7 +87,14 @@ test("production GitHub adapter reuses compact batches and distinguishes request
 		expect(prs[1]?.headCommitSha).toBe("sha1");
 		failGraph = true;
 		const partial = await adapter.getMyPRs();
-		expect(partial[0]?.activity).toEqual({ accountId: "me" });
+		expect(partial[0]?.activity).toMatchObject({
+			accountId: "me",
+			authorAccountId: "20",
+			isDraft: false,
+			state: "open",
+			reviewRequested: true,
+		});
+		expect(partial[1]?.activity?.reviewRequested).toBeUndefined();
 		expect(partial[0]?.headCommitSha).toBe("");
 	} finally {
 		fetch.mockRestore();

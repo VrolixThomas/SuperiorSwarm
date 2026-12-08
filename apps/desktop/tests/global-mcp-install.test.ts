@@ -72,6 +72,7 @@ describe("global-mcp-install", () => {
 		expect(config.mcp_servers.superiorswarm.command).toBe("/launcher");
 		expect(config.mcp_servers.superiorswarm.env_vars).toEqual([
 			"AGENT_NOTIFY_WORKSPACE_ID",
+			"AGENT_NOTIFY_TERMINAL_ID",
 			"SUPERIORSWARM_TASK_TOKEN",
 			"SUPERIORSWARM_MANAGER_TOKEN",
 			"SUPERIORSWARM_USER_DATA",

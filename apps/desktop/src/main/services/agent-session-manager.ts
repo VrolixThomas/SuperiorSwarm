@@ -210,6 +210,18 @@ export class AgentSessionManager {
 		const db = getDb();
 		const now = new Date();
 		db.transaction((tx) => {
+			const prior = tx
+				.select()
+				.from(agentSessions)
+				.where(eq(agentSessions.terminalId, input.terminalId))
+				.get();
+			const sameConversation =
+				input.providerSessionId &&
+				prior &&
+				prior.workspaceId === input.workspaceId &&
+				prior.entityKind === entity.entity.kind &&
+				prior.provider === input.provider &&
+				prior.providerSessionId === input.providerSessionId;
 			// `managed` identifies the one dispatch target that orchestrator
 			// follow-ups may wake. Older app-owned terminals remain tracked but
 			// are deliberately demoted so workspace wakeups never rely on recency.
@@ -258,6 +270,7 @@ export class AgentSessionManager {
 						idleSince: null,
 						hibernatedAt: null,
 						lastError: null,
+						createdAt: sameConversation ? prior.createdAt : now,
 						updatedAt: now,
 					},
 				})
@@ -403,9 +416,7 @@ export class AgentSessionManager {
 								? "reset"
 								: "blocked",
 			});
-		// A submitted follow-up handles the report from this exact chat. Bound
-		// manual reports and legacy managed dispatches are checked in the service;
-		// a sibling terminal must not advance another chat's workspace status.
+		// A validated follow-up can supersede an earlier workspace report.
 		if (
 			event.rawEvent === "UserPromptSubmit" &&
 			confirmedPrompt &&
@@ -434,8 +445,7 @@ export class AgentSessionManager {
 					terminalId: resolved.terminalId,
 					provider: event.agent,
 					providerSessionId: event.providerSessionId,
-				},
-				managed
+				}
 			);
 		}
 

@@ -78,3 +78,15 @@ test("listing dedupe uses repository and failed enrichment omits head update", (
 		).headCommitSha
 	).toBe("known");
 });
+
+test("listed reviews and historical disappearance checks both advance under backlog", async () => {
+	const budget = new PRConfirmationBudget();
+	const listed = Array.from({ length: 15 }, (_, i) => ({ key: `listed-${i}`, listed: true }));
+	const history = Array.from({ length: 15 }, (_, i) => ({ key: `history-${i}`, listed: false }));
+	const visited: string[] = [];
+	await budget.run([...history, ...listed], async (c) => {
+		visited.push(c.key);
+	});
+	expect(visited.filter((x) => x.startsWith("listed"))).toHaveLength(6);
+	expect(visited.filter((x) => x.startsWith("history"))).toHaveLength(2);
+});
